@@ -87,11 +87,17 @@ internal class NearbyPanel(
 
     override fun openAssistance(send: (String) -> Unit) {
         dialog?.dismiss()
+        val density = activity.resources.displayMetrics.density
+        val padH = (16 * density + 0.5f).toInt()
+        val padV = (12 * density + 0.5f).toInt()
         val field = EditText(activity).apply {
             hint = "填写需要的协助"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             filters = arrayOf(InputFilter.LengthFilter(NEARBY_TEXT_LIMIT))
             maxLines = 3
+            setPadding(padH, padV, padH, padV)
+            setTextColor(android.graphics.Color.rgb(241, 245, 249))
+            setHintTextColor(android.graphics.Color.rgb(148, 163, 184))
         }
         val shown = AlertDialog.Builder(activity).setTitle("请求协助")
             .setView(field)

@@ -258,3 +258,72 @@ class TakTests(unittest.TestCase):
         self.assertEqual(len(self.transport.events), 1)
         self.assertEqual(self.transport.lookups[-1].get("uid"), self.transport.events[0].get("uid"))
 
+    def test_tactical_map_state_and_custom_layers_lifecycle(self):
+        client = self.client
+        geojson = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {"name": "18号洞安保圈"},
+                "geometry": {"type": "Point", "coordinates": [114.1201, 22.4975]},
+            }],
+        }
+        # Staff cannot create custom tactical layers
+        denied = client.post(
+            "/api/events/golf-demo/tak/layers",
+            headers=self.staff,
+            json={"name": "18号洞安保圈", "kind": "geojson", "color": "#f0be84", "opacity": 0.8, "geojson": geojson},
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        # Dispatcher creates custom layer
+        created = client.post(
+            "/api/events/golf-demo/tak/layers",
+            headers=self.dispatcher,
+            json={"name": "18号洞安保圈", "kind": "geojson", "color": "#34d399", "opacity": 0.9, "geojson": geojson},
+        )
+        self.assertEqual(created.status_code, 201)
+        layer_id = created.json()["id"]
+
+        # Drop a CoT point and verify both outbound point and layer appear in map-state
+        dropped = client.post(
+            "/api/events/golf-demo/tak/points",
+            headers=self.dispatcher,
+            json={"request_id": str(uuid4()), "title": "VIP 集结点", "latitude": 22.498, "longitude": 114.121},
+        )
+        self.assertEqual(dropped.status_code, 200)
+
+        state = client.get("/api/events/golf-demo/tak/map-state", headers=self.dispatcher)
+        self.assertEqual(state.status_code, 200)
+        body = state.json()
+        self.assertTrue(body["configured"])
+        self.assertEqual(len(body["layers"]), 1)
+        self.assertEqual(body["layers"][0]["id"], layer_id)
+        self.assertTrue(any(item["callsign"] == "VIP 集结点" for item in body["outbound"]))
+
+        # Delete custom layer
+        removed = client.delete(f"/api/events/golf-demo/tak/layers/{layer_id}", headers=self.dispatcher)
+        self.assertEqual(removed.status_code, 204)
+        after = client.get("/api/events/golf-demo/tak/layers", headers=self.dispatcher).json()
+        self.assertEqual(after["items"], [])
+
+        # Multi-screen live video feeds CRUD
+        denied_vid = client.post(
+            "/api/events/golf-demo/tak/videos",
+            headers=self.staff,
+            json={"name": "无人机-01", "protocol": "hls", "url": "https://47.238.64.250:8888/cam1/index.m3u8"},
+        )
+        self.assertEqual(denied_vid.status_code, 403)
+        created_vid = client.post(
+            "/api/events/golf-demo/tak/videos",
+            headers=self.dispatcher,
+            json={"name": "无人机-01", "protocol": "webrtc_iframe", "url": "https://47.238.64.250:8889/cam1/", "latitude": 22.4975, "longitude": 114.1201},
+        )
+        self.assertEqual(created_vid.status_code, 201)
+        vid_id = created_vid.json()["id"]
+        listed = client.get("/api/events/golf-demo/tak/videos", headers=self.dispatcher).json()
+        self.assertEqual(len(listed["items"]), 1)
+        self.assertEqual(listed["items"][0]["id"], vid_id)
+        self.assertEqual(client.delete(f"/api/events/golf-demo/tak/videos/{vid_id}", headers=self.dispatcher).status_code, 204)
+
+

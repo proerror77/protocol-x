@@ -1,10 +1,13 @@
 import { createFlightBoard, hasHongKongArrivals } from './flights.js?v=reception-1';
 import { createArrivalDesk } from './arrival-desk.js?v=reception-runtime-1';
 import { createPickupDesk } from './pickup.js?v=reception-1';
+import { createTacticalMap } from './tactical-map.js?v=atak-2';
+import { createVideoWall } from './video-wall.js?v=vid-2';
+import { createAgentConsole } from './agent-console.js?v=agent-1';
 import { focusTakLocation, mapEnabled, taskLocations, updateLive } from './live.js?v=flights-map-1';
 
 const $ = (selector) => document.querySelector(selector);
-const state = { bootstrap: null, data: null, eventId: '', role: 'dispatcher', selectedRef: undefined, view: 'overview', request: 0, busy: false, pendingAction: null, timer: null };
+const state = { bootstrap: null, data: null, eventId: '', role: 'dispatcher', selectedRef: undefined, view: 'overview', rightTab: 'agent', request: 0, busy: false, pendingAction: null, timer: null };
 const labels = { not_connected: '待接入', local_ready: '本地可用', configured_unverified: '配置待验证' };
 const pickupTime = (value) => new Intl.DateTimeFormat('zh-HK', { timeZone: 'Asia/Hong_Kong', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value)) + ' HKT';
 const actionLabels = { ack_qrf_exception: '中台确认收到异常', reschedule_pickup: '调整接机时间', acknowledge: '确认接收任务', replace_resource: '调整资源分配', confirm_progress: '确认现场节点' };
@@ -61,15 +64,48 @@ const receptionDesk = createArrivalDesk({
   },
 });
 
+const tacticalMap = createTacticalMap({
+  api, context: () => state, showSuccess, showError,
+});
+const videoWall = createVideoWall({
+  api, context: () => state, showSuccess, showError,
+});
+const agentConsole = createAgentConsole({
+  api, context: () => state, refreshWorkspace: refresh, showSuccess, showError,
+});
+
 function showError(message) { $('#error-text').textContent = message; $('#error-banner').hidden = false; }
 function showSuccess(message) { $('#success-banner').textContent = message; $('#success-banner').hidden = false; clearTimeout(state.timer); state.timer = setTimeout(() => { $('#success-banner').hidden = true; }, 6500); }
 function setConnection(ok, message) { $('#connection-dot').className = `status-dot ${ok ? 'ready' : 'failed'}`; const label = $('#connection-label'); if (label.textContent !== message) label.textContent = message; }
+function setRightTab(tab) {
+  if (state.role === 'staff' && tab === 'actions') tab = 'communication';
+  state.rightTab = tab;
+  document.querySelectorAll('[data-right-tab]').forEach((btn) => {
+    const active = btn.dataset.rightTab === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+    if (btn.dataset.rightTab === 'actions') btn.hidden = state.role === 'staff';
+  });
+  if (state.view === 'overview') {
+    document.querySelectorAll('.cockpit-right [data-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.panel !== tab;
+    });
+  }
+}
+
+document.querySelectorAll('[data-right-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => setRightTab(btn.dataset.rightTab));
+});
+
 function setView(view) {
   const hasFlights = hasHongKongArrivals(state.eventId);
   if ((['flights', 'arrivals'].includes(view) && !hasFlights) || (view === 'actions' && !isDispatcher())) view = 'overview';
   state.view = view;
   const showingFlights = view === 'flights';
   const showingArrivals = view === 'arrivals';
+  const showingTactical = view === 'tactical';
+  const showingVideos = view === 'videos';
+  const isOverview = view === 'overview';
   if (state.bootstrap) updateLive(state.bootstrap, state.eventId, view, state.data);
   document.querySelectorAll('[data-view]').forEach((item) => {
     item.classList.toggle('active', item.dataset.view === view);
@@ -79,29 +115,45 @@ function setView(view) {
     }
     if (['flights', 'arrivals'].includes(item.dataset.view)) item.hidden = !hasFlights;
   });
-  document.body.classList.toggle('single-view', view !== 'overview');
+  document.body.classList.toggle('cockpit-mode', isOverview);
+  document.body.classList.toggle('tactical-fullscreen', showingTactical);
+  document.body.classList.toggle('single-view', !isOverview && !showingTactical && !showingVideos);
   const visible = {
-    overview: ['incidents', 'tasks', 'communication', 'actions', 'integrations', 'receipts'],
+    overview: ['agent', 'incidents', 'tasks', 'communication', 'actions', 'integrations', 'receipts'],
     tasks: ['incidents', 'tasks'],
-    communication: ['communication'], actions: ['actions'], receipts: ['receipts'], flights: [], arrivals: [],
+    communication: ['communication'], actions: ['actions'], receipts: ['receipts'], flights: [], arrivals: [], tactical: [], videos: [],
   }[view];
   document.querySelectorAll('[data-panel]').forEach((panel) => {
     panel.hidden = !visible.includes(panel.dataset.panel)
       || (!isDispatcher() && ['actions', 'incidents'].includes(panel.dataset.panel));
   });
   const inTaskBoard = view === 'tasks';
-  $('#page-title').textContent = viewLabels[view] || '';
+  $('#page-title').textContent = viewLabels[view] || '调度指挥中台';
   $('#task-board-open').hidden = inTaskBoard;
   $('#task-board-back').hidden = !inTaskBoard;
   $('#task-list').classList.toggle('task-board', inTaskBoard);
-  $('#stats-section').hidden = view !== 'overview';
-  $('.page-heading').hidden = showingFlights || showingArrivals;
-  $('#environment-label').textContent = showingFlights ? '香港机场到港 · HKT'
-    : state.bootstrap?.mode === 'pilot' ? '香港试点 · 合成演练业务数据' : '本机演练 · 合成业务数据';
+  if (isOverview) {
+    setRightTab(state.rightTab);
+    agentConsole.refresh();
+  }
+  $('#cockpit-right-tabs').hidden = !isOverview;
+  $('#stats-section').hidden = false;
+  $('.page-heading').hidden = true;
+  $('#environment-label').textContent = showingVideos ? '多屏即时影像墙 · MediaMTX / HLS / 采集卡'
+    : showingTactical ? '全屏战术地图 · 香港 OpenTAKServer (47.238.64.250)'
+    : showingFlights ? '香港机场到港 · HKT'
+    : state.bootstrap?.mode === 'pilot' ? '香港试点指挥中台 · OpenTAKServer 47.238.64.250' : '指挥调度中台 · 香港 OTS 47.238.64.250';
   $('#flight-board').hidden = !showingFlights;
-  $('#workspace-grid').hidden = showingFlights || showingArrivals;
+  $('#workspace-grid').hidden = showingFlights || showingArrivals || showingVideos;
+  tacticalMap.setVisible(isOverview || showingTactical, { collapseLayers: isOverview });
+  videoWall.setVisible(showingVideos);
   pickupDesk.render();
   receptionDesk.render();
+  if (isOverview || showingTactical || showingVideos) {
+    $('#arrival-desk').hidden = true;
+    $('#pickup-desk').hidden = true;
+    $('#live-desk').hidden = true;
+  }
   if (showingFlights) flightBoard.refresh(state.eventId);
 }
 function renderStats() { const { summary, receipts, tasks } = state.data; $('#stat-tasks').textContent = summary.open_tasks; $('#stat-proposals').textContent = summary.pending_proposals; $('#stat-messages').textContent = summary.messages; $('#stat-receipts').textContent = receipts.length; $('#task-count').textContent = tasks.length; }
@@ -567,6 +619,9 @@ async function start() {
     const requestedView = new URLSearchParams(location.search).get('view');
     if (requestedView === 'tasks' || requestedView === 'flights') setView(requestedView);
     else if (requestedView === 'arrivals' || location.pathname === '/arrivals') setView('arrivals');
+    else if (requestedView === 'tactical') setView('tactical');
+    else if (requestedView === 'videos') setView('videos');
+    else setView('overview');
     if (!state.eventId) { showError('当前没有可用活动'); return; }
     renderIntegrations();
     await refresh();
@@ -629,6 +684,7 @@ async function watchWorkspace(eventId, signal) {
 
 setInterval(() => {
   if (!document.hidden && state.view === 'flights') flightBoard.refresh(state.eventId);
+  if (!document.hidden && (state.view === 'tactical' || state.view === 'overview')) tacticalMap.refresh();
 }, 4000);
 document.addEventListener('visibilitychange', () => connectWorkspace());
 window.addEventListener('online', () => connectWorkspace({ restart: true }));
