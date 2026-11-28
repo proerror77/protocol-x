@@ -37,6 +37,7 @@ from .rns_gateway import RnsGateway, RnsGatewaySettings, register_rns_gateway, r
 from .store import Store, dump
 from .database import is_postgres
 from .channel_feed import ChannelWakeups
+from .agent_console import register_agent_console
 from .tak import TakSettings, register_tak, tak_projection
 from .tak_ptt import register_tak_ptt
 from .voice_archive import VoiceArchive, register_voice_archive
@@ -184,6 +185,7 @@ def create_app(db_path=None):
         tak_transport=transport,
         rns_gateway=rns_gateway,
     )
+    register_agent_console(app, identity, store, definitions, settings, foundry_bridge=foundry_bridge)
     changes = WorkspaceChanges(store, field.enabled)
     changes.register(app, identity, activities)
     mode = "pilot" if settings.tokens else "local_demo"

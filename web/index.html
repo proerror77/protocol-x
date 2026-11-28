@@ -3,42 +3,86 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#214c39">
+  <meta name="theme-color" content="#0B0E14">
   <title>Golf Operations · 行动指挥中心</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=cockpit-1">
   <link rel="stylesheet" href="/static/live.css?v=live-3">
   <link rel="stylesheet" href="/static/flights.css?v=flights-map-1">
   <link rel="stylesheet" href="/static/pickup.css">
   <link rel="stylesheet" href="/static/arrival-desk.css?v=reception-1">
   <link rel="stylesheet" href="/static/dispatch.css">
-  <script type="module" src="/static/app.js?v=reception-runtime-1"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <link rel="stylesheet" href="/static/tactical-map.css?v=cockpit-1">
+  <link rel="stylesheet" href="/static/video-wall.css?v=vid-1">
+  <link rel="stylesheet" href="/static/agent-console.css?v=agent-1">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.min.js" crossorigin=""></script>
+  <script type="module" src="/static/app.js?v=agent-1"></script>
 </head>
 <body>
   <div class="demo-bar"><span class="demo-dot"></span><span id="environment-label">合成演练业务数据</span></div>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="/" aria-label="行动指挥中心首页"><span class="brand-symbol">G<span>•</span></span><span>OPERATIONS<span class="brand-caption">行动指挥中心</span></span></a>
-      <div class="sidebar-caption">工作空间</div>
+      <a class="brand" href="/" aria-label="行动指挥中心首页" title="Protocol X · 行动指挥中台"><span class="brand-symbol">X</span><span>PROTOCOL X<span class="brand-caption">调度指挥中台</span></span></a>
+      <div class="sidebar-caption">指挥视图</div>
       <nav class="navigation" aria-label="主要导航">
-        <button class="nav-item active" data-view="overview"><span class="nav-icon">◈</span>运行总览<span class="nav-index">01</span></button>
-        <button class="nav-item" type="button" data-view="tasks" aria-label="任务看板"><span class="nav-icon" aria-hidden="true">▦</span>任务看板</button>
-        <button class="nav-item" data-view="arrivals" hidden><span class="nav-icon" aria-hidden="true">⌖</span>球员接待</button>
-        <button class="nav-item" data-view="flights" hidden><span class="nav-icon" aria-hidden="true">✈</span>航班到港</button>
-        <button class="nav-item" data-view="communication"><span class="nav-icon">◷</span>团队汇报<span class="nav-index">02</span></button>
-        <button class="nav-item" data-view="actions"><span class="nav-icon">↗</span>行动处理<span class="nav-index">03</span></button>
-        <button class="nav-item" data-view="receipts"><span class="nav-icon">≡</span>执行回执<span class="nav-index">04</span></button>
+        <button class="nav-item active" data-view="overview" title="指挥大屏总览"><span class="nav-icon">◈</span><span>指挥大屏</span></button>
+        <button class="nav-item" data-view="tactical" title="全屏战术地图 (WinTAK / OTS)"><span class="nav-icon" aria-hidden="true">◎</span><span>全屏地图</span></button>
+        <button class="nav-item" data-view="videos" title="多屏即时影像墙"><span class="nav-icon" aria-hidden="true">▤</span><span>多屏影像</span></button>
+        <button class="nav-item" type="button" data-view="tasks" aria-label="任务看板" title="任务看板"><span class="nav-icon" aria-hidden="true">▦</span><span>任务看板</span></button>
+        <button class="nav-item" data-view="arrivals" title="球员接待" hidden><span class="nav-icon" aria-hidden="true">⌖</span><span>球员接待</span></button>
+        <button class="nav-item" data-view="flights" title="香港航班到港" hidden><span class="nav-icon" aria-hidden="true">✈</span><span>航班到港</span></button>
+        <button class="nav-item" data-view="communication" title="团队汇报"><span class="nav-icon">◷</span><span>团队汇报</span></button>
+        <button class="nav-item" data-view="actions" title="待确认行动"><span class="nav-icon">↗</span><span>行动队列</span></button>
+        <button class="nav-item" data-view="receipts" title="系统执行回执"><span class="nav-icon">≡</span><span>执行回执</span></button>
       </nav>
-      <div class="sidebar-bottom"><span class="small-label">REUSABLE OPERATIONS</span><strong>同一应用，不同活动。</strong><p>界面依赖能力契约，活动通过 Ontology Binding 提供数据与行动。</p><span class="version-tag">STARTER v0.1</span></div>
+      <div class="sidebar-bottom"><span class="version-tag">HK-TOC</span></div>
     </aside>
     <div class="main-shell">
       <header class="topbar">
-        <div class="context-picker"><label for="event-select">当前活动</label><select id="event-select" aria-label="切换活动"><option>加载活动…</option></select></div>
-        <div class="topbar-actions"><button class="button button-secondary flight-top-button" type="button" data-view="arrivals" hidden>接待</button><button class="button button-secondary flight-top-button" type="button" data-view="flights" hidden>航班到港</button><div class="role-switch" role="group" aria-label="演示身份"><button id="role-dispatcher" class="selected" data-role="dispatcher">指挥员</button><button id="role-staff" data-role="staff">工作人员</button></div><button id="pilot-signout" class="button button-secondary" hidden>断开</button><button id="refresh-button" class="icon-button" title="重新读取数据" aria-label="刷新数据">↻</button><span class="avatar" id="role-avatar">指</span></div>
+        <div class="context-picker"><label for="event-select">活动</label><select id="event-select" aria-label="切换活动"><option>加载活动…</option></select></div>
+        <section class="stats-grid cockpit-kpis" aria-label="运行摘要" id="stats-section">
+          <div class="stat-card"><span class="stat-label">开放任务</span><strong id="stat-tasks">—</strong></div>
+          <div class="stat-card amber"><span class="stat-label">待确认</span><strong id="stat-proposals">—</strong></div>
+          <div class="stat-card"><span class="stat-label">汇报</span><strong id="stat-messages">—</strong></div>
+          <div class="stat-card"><span class="stat-label">回执</span><strong id="stat-receipts">—</strong></div>
+        </section>
+        <div class="topbar-actions">
+          <div class="connection"><span class="status-dot" id="connection-dot"></span><span id="connection-label" aria-live="polite">连接中</span><small id="last-updated">—</small></div>
+          <button class="button button-secondary flight-top-button" type="button" data-view="videos">多屏影像</button>
+          <button class="button button-secondary flight-top-button" type="button" data-view="arrivals" hidden>接待</button>
+          <button class="button button-secondary flight-top-button" type="button" data-view="flights" hidden>航班</button>
+          <div class="role-switch" role="group" aria-label="演示身份"><button id="role-dispatcher" class="selected" data-role="dispatcher">指挥员</button><button id="role-staff" data-role="staff">现场</button></div>
+          <button id="pilot-signout" class="button button-secondary" hidden>断开</button>
+          <button id="refresh-button" class="icon-button" title="重新读取数据" aria-label="刷新数据">↻</button>
+          <span class="avatar" id="role-avatar">指</span>
+        </div>
       </header>
       <main>
-        <div class="page-heading"><div><h1 id="page-title">运行总览</h1></div><div class="connection"><span class="status-dot" id="connection-dot"></span><span id="connection-label" aria-live="polite">正在连接</span><small id="last-updated">—</small></div></div>
+        <div class="page-heading" hidden><div><h1 id="page-title">调度指挥中台</h1><p id="page-subtitle">实时态势、任务调度、通联与回执一体化工作台。</p></div></div>
         <div id="error-banner" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" aria-label="关闭提示">×</button></div>
         <div id="success-banner" class="success-banner" role="status" hidden></div>
+        <section class="video-wall-panel" id="video-wall-panel" aria-label="多屏即时影像墙" hidden>
+          <div class="video-wall-toolbar">
+            <div class="video-wall-left">
+              <h2 class="video-wall-title">多屏即时影像墙 · MediaMTX / HLS / 采集卡</h2>
+              <span class="video-wall-count" id="video-wall-count">0 路信号</span>
+            </div>
+            <div class="video-wall-right">
+              <div class="video-grid-switch" role="group" aria-label="分屏模式">
+                <button type="button" data-video-layout="1">1×1</button>
+                <button type="button" class="active" data-video-layout="4">2×2</button>
+                <button type="button" data-video-layout="9">3×3</button>
+              </div>
+              <button type="button" class="tactical-btn" id="video-livekit-btn">+ 现场 App 画面 (LiveKit)</button>
+              <button type="button" class="tactical-btn" id="video-add-btn">+ 接入流媒体</button>
+              <button type="button" class="tactical-btn" id="video-quick-cam">+ 本机采集卡</button>
+              <button type="button" class="tactical-btn" id="video-refresh-btn">刷新信号</button>
+            </div>
+          </div>
+          <div class="video-wall-grid layout-4" id="video-wall-grid"></div>
+        </section>
         <section class="panel arrival-desk" id="arrival-desk" aria-labelledby="arrival-heading" hidden>
           <div class="arrival-desk-header">
             <h2 id="arrival-heading">球员接待</h2>
@@ -61,7 +105,7 @@
             <div><span class="flight-code">HKG / ARRIVALS</span><h2 id="flight-heading">香港客运到港</h2><small id="flight-date"></small></div>
             <div class="flight-links">
               <a href="https://www.hongkongairport.com/en/flights/arrivals/passenger.page" target="_blank" rel="noopener">机场官方看板 ↗</a>
-              <a href="http://127.0.0.1:18081/dashboard" id="flight-tak-admin" target="_blank" rel="noopener" hidden>TAK 管理台 ↗</a>
+              <a href="https://47.238.64.250/dashboard" id="flight-tak-admin" target="_blank" rel="noopener">香港 TAK 管理台 ↗</a>
             </div>
           </div>
           <div class="flight-tools">
@@ -98,7 +142,7 @@
               <div class="live-map-meta">
                 <span id="native-tak-status" role="status">正在加载地图</span>
                 <span id="tak-location-status">等待位置连接</span>
-                <a href="http://127.0.0.1:18081/map" target="_blank" rel="noopener">单独打开地图 ↗</a>
+                <a href="https://47.238.64.250/map" target="_blank" rel="noopener">单独打开地图 ↗</a>
               </div>
             </div>
             <div id="tak-focus-feedback" class="tak-focus-feedback" role="status"></div>
@@ -111,24 +155,90 @@
             <ul id="live-feed" class="live-feed"></ul>
           </aside>
         </section>
-        <section class="stats-grid" aria-label="运行摘要" id="stats-section">
-          <div class="stat-card"><span class="stat-label">开放任务</span><strong id="stat-tasks">—</strong><span class="stat-note">保留实际服务进度</span></div>
-          <div class="stat-card amber"><span class="stat-label">待确认建议</span><strong id="stat-proposals">—</strong><span class="stat-note">确认后才会改变业务状态</span></div>
-          <div class="stat-card"><span class="stat-label">团队汇报</span><strong id="stat-messages">—</strong><span class="stat-note">原文与关联对象可追溯</span></div>
-          <div class="stat-card"><span class="stat-label">系统写入记录</span><strong id="stat-receipts">—</strong><span class="stat-note">系统写入成功，不代表现场完成</span></div>
-        </section>
         <div class="workspace-grid" id="workspace-grid">
-          <div class="primary-column">
-            <section class="panel tasks-panel" data-panel="tasks"><div class="panel-header"><h2 id="tasks-heading">任务看板</h2><div class="task-board-tools"><span id="task-count" class="count-badge">0</span><button id="task-board-open" type="button" class="task-action" data-view="tasks">打开看板</button><button id="task-board-back" type="button" class="task-action" data-view="overview" hidden>回到总览</button></div></div><div id="task-list" class="task-list"><div class="empty-state">正在读取任务…</div></div></section>
-            <section class="panel communication-panel" data-panel="communication"><div class="panel-header"><div><div class="section-kicker">TEAM COMMUNICATION</div><h2>团队汇报</h2></div><span class="outline-tag">持久化文字记录</span></div><div id="message-list" class="message-list" aria-label="团队消息"></div><form id="message-form" class="message-composer"><div class="composer-context"><label for="subject-select">关联任务</label><select id="subject-select"><option value="">未关联</option></select></div><textarea id="message-text" rows="3" maxlength="2000" placeholder="报告现场事实，例如：当前资源故障，请协调备用资源。" aria-label="汇报内容" required></textarea><div class="composer-bottom"><button type="button" id="fill-sample" class="text-button">填入演练汇报</button><button type="submit" class="button button-primary" id="send-message">发送汇报 <span>↑</span></button></div><p class="input-note">汇报作为调度依据，指令由调度员确认后下达。</p></form></section>
+          <div class="primary-column cockpit-left">
+            <section class="panel tasks-panel" data-panel="tasks"><div class="panel-header"><h2 id="tasks-heading">任务调度队列</h2><div class="task-board-tools"><span id="task-count" class="count-badge">0</span><button id="task-board-open" type="button" class="task-action" data-view="tasks">看板</button><button id="task-board-back" type="button" class="task-action" data-view="overview" hidden>大屏</button></div></div><div id="task-list" class="task-list"><div class="empty-state">正在读取任务…</div></div></section>
           </div>
-          <div class="secondary-column">
-            <section class="panel actions-panel" data-panel="actions"><div class="panel-header"><div><div class="section-kicker">ACTION QUEUE</div><h2>待确认行动</h2></div><span class="amber-tag">规则演示</span></div><p class="panel-explanation">建议保留来源证据。执行时重新检查权限、版本与资源。</p><div id="proposal-list" class="proposal-list"></div></section>
-            <section class="panel integrations-panel" data-panel="integrations"><div class="panel-header"><div><div class="section-kicker">CONNECTIONS</div><h2>接入进度</h2></div></div><div id="integration-list" class="integration-list"></div><p class="input-note integration-note">PTT 频道在 Android 工作人员端使用。</p></section>
-            <section class="panel receipts-panel" data-panel="receipts"><div class="panel-header"><div><div class="section-kicker">EXECUTION RECEIPTS</div><h2>系统执行回执</h2></div><span class="outline-tag">可追溯</span></div><p class="panel-explanation">查看接单、资源调整、现场节点确认及操作记录。</p><div id="receipt-list" class="receipt-list"></div></section>
+          <section class="tactical-workspace cockpit-center" id="tactical-workspace" aria-label="战术地图与 OpenTAKServer 图层">
+            <div class="tactical-toolbar">
+              <div class="tactical-toolbar-left">
+                <h2 class="tactical-title">战术态势 · HK OTS</h2>
+                <span class="tactical-ots-pill" id="tactical-ots-pill">香港 OTS · 47.238.64.250</span>
+              </div>
+              <div class="tactical-toolbar-right">
+                <div class="tactical-mode-switch" role="group" aria-label="地图模式">
+                  <button type="button" class="active" data-tactical-mode="fused">融合图层</button>
+                  <button type="button" data-tactical-mode="ots">原生 OTS</button>
+                </div>
+                <button type="button" class="tactical-btn" id="tactical-drop-point">标点 CoT</button>
+                <input type="color" id="tactical-layer-color" value="#f0be84" title="导入图层颜色" aria-label="导入图层颜色" style="width:26px;height:26px;padding:1px;border:1px solid var(--line-strong);border-radius:4px;background:var(--dock);cursor:pointer;">
+                <button type="button" class="tactical-btn" id="tactical-import-layer" title="支持 GeoJSON / KML / GPX / CSV，可多选">导入图层</button>
+                <input type="file" id="tactical-layer-file" accept=".geojson,.json,.kml,.gpx,.csv" multiple hidden>
+                <button type="button" class="tactical-btn" id="tactical-add-xyz" title="挂载外部 XYZ 在线瓦片源">+ 瓦片源</button>
+                <button type="button" class="tactical-btn" id="tactical-refresh">同步</button>
+                <button type="button" class="tactical-btn" id="tactical-toggle-layers">图层</button>
+                <a class="tactical-btn" id="tactical-ots-open" href="https://47.238.64.250/map" target="_blank" rel="noopener">香港 OTS ↗</a>
+              </div>
+            </div>
+            <div class="tactical-stage" id="tactical-stage">
+              <div class="tactical-canvas-wrap">
+                <div class="tactical-map-canvas" id="tactical-map-canvas"></div>
+                <iframe class="tactical-ots-frame" id="tactical-ots-frame" title="OpenTAKServer 原生态势地图" hidden
+                        referrerpolicy="origin"
+                        sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+                        allow="fullscreen"></iframe>
+                <div class="tactical-hud-bottom">
+                  <div class="tactical-telemetry" id="tactical-telemetry">LAT 22.36500  LON 114.08000  Z11</div>
+                  <div class="tactical-toast" id="tactical-toast" role="status" aria-live="polite"></div>
+                </div>
+              </div>
+              <aside class="tactical-sidebar" aria-label="战术图层管理">
+                <div class="tactical-section">
+                  <div class="tactical-section-head"><h3>底图切换</h3></div>
+                  <div class="tactical-basemaps" id="tactical-basemaps"></div>
+                </div>
+                <div class="tactical-section">
+                  <div class="tactical-section-head"><h3>多源态势叠加 (ATAK 融合)</h3></div>
+                  <div class="tactical-layer-list" id="tactical-builtin-layers"></div>
+                </div>
+                <div class="tactical-section">
+                  <div class="tactical-section-head"><h3>自定义叠层 (GeoJSON/KML/GPX/CSV/XYZ)</h3></div>
+                  <div class="tactical-layer-list" id="tactical-custom-layers"></div>
+                </div>
+                <div class="tactical-section">
+                  <div class="tactical-section-head"><h3>实时目标列表</h3></div>
+                  <div class="tactical-entity-list" id="tactical-entity-list"></div>
+                </div>
+              </aside>
+            </div>
+          </section>
+          <div class="secondary-column cockpit-right">
+            <div class="cockpit-tabs" id="cockpit-right-tabs" role="tablist" aria-label="中台调度与通联切换">
+              <button type="button" class="active" data-right-tab="agent" role="tab" aria-selected="true">Agent 调度</button>
+              <button type="button" data-right-tab="communication" role="tab" aria-selected="false">通联</button>
+              <button type="button" data-right-tab="actions" role="tab" aria-selected="false">待确认</button>
+              <button type="button" data-right-tab="receipts" role="tab" aria-selected="false">回执</button>
+            </div>
+            <section class="panel agent-panel" data-panel="agent">
+              <div class="panel-header"><div><h2>Ontology 调度 Agent</h2></div><span class="amber-tag">可执行计划</span></div>
+              <div class="ontology-strip" id="ontology-strip"></div>
+              <div class="agent-thread" id="agent-thread" aria-live="polite"></div>
+              <div class="agent-quick-prompts" id="agent-quick-prompts"></div>
+              <form class="agent-composer" id="agent-form">
+                <textarea id="agent-input" rows="2" maxlength="1200" placeholder="向 Ontology 中台下达调度指令，例如：给故障任务换备用车…" required></textarea>
+                <div class="agent-composer-foot">
+                  <small>生成带版本锁的调度计划，确认后写入 Ontology</small>
+                  <button type="submit" class="button button-primary" id="agent-send">生成计划 ↑</button>
+                </div>
+              </form>
+            </section>
+            <section class="panel communication-panel" data-panel="communication"><div class="panel-header"><div><h2>团队通联</h2></div><span class="outline-tag">实时留痕</span></div><div id="message-list" class="message-list" aria-label="团队消息"></div><form id="message-form" class="message-composer"><div class="composer-context"><label for="subject-select">关联任务</label><select id="subject-select"><option value="">未关联</option></select></div><textarea id="message-text" rows="2" maxlength="2000" placeholder="输入现场指令或事实汇报…" aria-label="汇报内容" required></textarea><div class="composer-bottom"><button type="button" id="fill-sample" class="text-button">填入演练汇报</button><button type="submit" class="button button-primary" id="send-message">发送 <span>↑</span></button></div><p class="input-note">汇报保存为可追溯证据，不自动触发调度。</p></form></section>
+            <section class="panel actions-panel" data-panel="actions"><div class="panel-header"><div><h2>待确认行动</h2></div><span class="amber-tag">规则建议</span></div><p class="panel-explanation">确认后执行，保留来源证据并校验版本与资源。</p><div id="proposal-list" class="proposal-list"></div></section>
+            <section class="panel receipts-panel" data-panel="receipts"><div class="panel-header"><div><h2>系统执行回执</h2></div><span class="outline-tag">可追溯</span></div><div id="receipt-list" class="receipt-list"></div></section>
+            <section class="panel integrations-panel" data-panel="integrations"><div class="panel-header"><div><h2>中台接入状态</h2></div></div><div id="integration-list" class="integration-list"></div><p class="input-note integration-note">香港节点：47.238.64.250（OTS :443/:8089/:8443 · LiveKit :9443）</p></section>
           </div>
         </div>
-        <footer class="workspace-footer"><div><span class="footer-dot"></span><span id="ontology-context">正在加载 Ontology Binding…</span></div><span>业务状态 ≠ 现场事实</span></footer>
+        <footer class="workspace-footer"><div><span class="footer-dot"></span><span id="ontology-context">正在加载 Ontology Binding…</span></div><span>香港 OTS 47.238.64.250 · 业务状态 ≠ 现场事实</span></footer>
       </main>
     </div>
   </div>
@@ -216,6 +326,60 @@
       <div class="dialog-actions">
         <button id="tak-cancel" type="button" class="button button-secondary">取消</button>
         <button id="tak-submit" class="button button-primary">确认共享</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="tactical-point-dialog" aria-labelledby="tactical-point-dialog-title">
+    <h2 id="tactical-point-dialog-title">下发战术标点 (CoT)</h2>
+    <p>坐标：<strong id="tactical-point-coords"></strong></p>
+    <form id="tactical-point-form">
+      <label for="tactical-point-title">标点呼号 / 名称</label>
+      <input id="tactical-point-title" type="text" maxlength="80" placeholder="例如：VIP 接机集合点 / 3号洞医疗点" required>
+      <div class="dialog-actions">
+        <button id="tactical-point-cancel" type="button" class="button button-secondary">取消</button>
+        <button id="tactical-point-submit" type="submit" class="button button-primary">下发标点</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="tactical-xyz-dialog" aria-labelledby="tactical-xyz-dialog-title">
+    <h2 id="tactical-xyz-dialog-title">挂载外部在线瓦片图层 (XYZ)</h2>
+    <p>支持无人机正射影像、航图、高德/自定义地图服务等标准 <code>{z}/{x}/{y}</code> 瓦片 URL。</p>
+    <form id="tactical-xyz-form">
+      <label for="tactical-xyz-name">图层名称</label>
+      <input id="tactical-xyz-name" type="text" maxlength="80" placeholder="例如：粉岭球场无人机正射影像 / OpenAIP 航图" required>
+      <label for="tactical-xyz-url">瓦片模板 URL</label>
+      <input id="tactical-xyz-url" type="url" placeholder="https://example.com/tiles/{z}/{x}/{y}.png" required>
+      <div class="dialog-actions">
+        <button id="tactical-xyz-cancel" type="button" class="button button-secondary">取消</button>
+        <button id="tactical-xyz-submit" type="submit" class="button button-primary">挂载图层</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="video-add-dialog" aria-labelledby="video-add-dialog-title">
+    <h2 id="video-add-dialog-title">接入即时影像通道</h2>
+    <p>支持香港 OpenTAKServer / MediaMTX WebRTC 画面、HLS (.m3u8)、MJPEG、直连 MP4 以及本机 HDMI 采集卡 / 摄像头。</p>
+    <form id="video-add-form">
+      <label for="video-add-name">通道名称 / 机位呼号</label>
+      <input id="video-add-name" type="text" maxlength="80" placeholder="例如：无人机-01 / 机场 T1 接机口 / 02号车前视" required>
+      <label for="video-add-protocol">信号协议</label>
+      <select id="video-add-protocol">
+        <option value="webrtc_iframe">OpenTAKServer / MediaMTX WebRTC 播放器 (iframe)</option>
+        <option value="hls">HLS 实时流 (.m3u8)</option>
+        <option value="mjpeg">MJPEG / HTTP 实时图传</option>
+        <option value="mp4">直连视频流 (.mp4 / .webm)</option>
+        <option value="local_camera">本机采集卡 / 摄像头 (getUserMedia)</option>
+      </select>
+      <div id="video-add-url-wrap">
+        <label for="video-add-url">视频流地址</label>
+        <input id="video-add-url" type="url" placeholder="https://47.238.64.250:8889/cam1/">
+      </div>
+      <div class="arrival-form-grid">
+        <label>机位纬度（可选，联动地图）<input id="video-add-lat" type="number" step="0.00001" placeholder="22.49750"></label>
+        <label>机位经度（可选，联动地图）<input id="video-add-lon" type="number" step="0.00001" placeholder="114.12010"></label>
+      </div>
+      <div class="dialog-actions">
+        <button id="video-add-cancel" type="button" class="button button-secondary">取消</button>
+        <button id="video-add-submit" type="submit" class="button button-primary">加入影像墙</button>
       </div>
     </form>
   </dialog>

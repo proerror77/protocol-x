@@ -1,0 +1,549 @@
+.tactical-workspace {
+  margin-bottom: 22px;
+  display: grid;
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.tactical-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  background: var(--dock);
+  border-bottom: 1px solid var(--line);
+}
+
+.tactical-toolbar-left,
+.tactical-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tactical-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tactical-ots-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.tactical-ots-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.tactical-ots-pill.connected {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.tactical-ots-pill.connected::before {
+  background: var(--ok);
+}
+
+.tactical-mode-switch {
+  display: inline-flex;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  gap: 2px;
+}
+
+.tactical-mode-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 4px;
+}
+
+.tactical-mode-switch button.active {
+  background: var(--surface-raised);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tactical-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.tactical-btn:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.tactical-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.tactical-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 292px;
+  min-height: 620px;
+  height: calc(100vh - 205px);
+  max-height: 820px;
+  position: relative;
+}
+
+.tactical-stage.layers-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.tactical-stage.layers-collapsed .tactical-sidebar {
+  display: none;
+}
+
+.tactical-canvas-wrap {
+  position: relative;
+  min-width: 0;
+  min-height: 460px;
+  background: var(--bg);
+}
+
+.tactical-map-canvas {
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+}
+
+.tactical-map-canvas.drop-mode {
+  cursor: crosshair;
+}
+
+.tactical-ots-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg);
+  z-index: 420;
+}
+
+.tactical-hud-bottom {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 410;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.tactical-telemetry,
+.tactical-toast {
+  pointer-events: auto;
+  background: rgba(11, 14, 20, 0.88);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+  backdrop-filter: blur(6px);
+}
+
+.tactical-toast {
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.tactical-toast:empty {
+  display: none;
+}
+
+/* WinTAK Layer Manager Sidebar */
+.tactical-sidebar {
+  background: var(--dock);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  min-width: 0;
+}
+
+.tactical-section {
+  padding: 14px 14px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tactical-section:last-child {
+  border-bottom: 0;
+}
+
+.tactical-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.tactical-section-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  letter-spacing: 0.04em;
+}
+
+.tactical-basemaps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tactical-basemap-btn {
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.tactical-basemap-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.tactical-basemap-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tactical-layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tactical-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.tactical-layer-row label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.tactical-layer-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.tactical-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.tactical-layer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tactical-layer-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: var(--dock);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  padding: 1px 7px;
+  flex-shrink: 0;
+}
+
+.tactical-custom-item {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.tactical-custom-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.tactical-custom-top label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.tactical-mini-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tactical-mini-btn {
+  border: 1px solid var(--line-strong);
+  background: var(--dock);
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.tactical-mini-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.tactical-mini-btn.danger:hover {
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+
+.tactical-opacity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tactical-opacity-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+  height: 4px;
+}
+
+.tactical-empty-note {
+  font-size: 12px;
+  color: var(--subtle);
+  line-height: 1.55;
+  margin: 0;
+}
+
+.tactical-entity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.tactical-entity-btn {
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tactical-entity-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--surface-raised);
+}
+
+.tactical-entity-btn small {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactical Leaflet dark overrides */
+.tactical-map-canvas .leaflet-control-zoom a {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.tactical-map-canvas .leaflet-control-zoom a:hover {
+  background: var(--surface-raised);
+  color: var(--accent);
+}
+
+.tactical-map-canvas .leaflet-control-attribution {
+  background: rgba(11, 14, 20, 0.78);
+  color: var(--subtle);
+  font-size: 10px;
+}
+
+.tactical-map-canvas .leaflet-control-attribution a {
+  color: var(--muted);
+}
+
+.tactical-map-canvas .leaflet-popup-content-wrapper,
+.tactical-map-canvas .leaflet-popup-tip {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-dialog);
+}
+
+.tactical-map-canvas .leaflet-popup-content {
+  margin: 10px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.tactical-popup-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.tactical-popup-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Custom tactical markers */
+.tak-pin {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  border: 2px solid #0b0e14;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+
+.tak-pin.friendly {
+  background: #34d399;
+  color: #06281c;
+}
+
+.tak-pin.marker {
+  background: #f0be84;
+  color: #1a120a;
+  border-radius: 6px;
+  transform: rotate(45deg);
+}
+
+.tak-pin.marker > span {
+  transform: rotate(-45deg);
+}
+
+.tak-pin.alert {
+  background: #f87171;
+  color: #2b0909;
+}
+
+.tak-pin.geochat {
+  background: #60a5fa;
+  color: #091d36;
+}
+
+.tak-pin.flight {
+  background: #38bdf8;
+  color: #082032;
+}
+
+.tactical-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  background: var(--bg);
+}
+
+@media (max-width: 960px) {
+  .tactical-stage {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    max-height: none;
+  }
+
+  .tactical-canvas-wrap {
+    height: 440px;
+  }
+
+  .tactical-sidebar {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}

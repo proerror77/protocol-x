@@ -100,6 +100,22 @@ class SharePoint(StrictModel):
     longitude: float = Field(ge=-180, le=180, allow_inf_nan=False, strict=True)
 
 
+class TacticalLayerCreate(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
+    kind: str = Field(default="geojson", pattern=r"^(geojson|kml|gpx|csv|xyz|overlay)$")
+    color: str = Field(default="#f0be84", pattern=r"^#[0-9a-fA-F]{6}$")
+    opacity: float = Field(default=0.85, ge=0.1, le=1.0)
+    geojson: dict
+
+
+class VideoFeedCreate(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
+    protocol: str = Field(default="hls", pattern=r"^(hls|webrtc_iframe|mjpeg|mp4|local_camera)$")
+    url: str = Field(default="", max_length=1024)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+
 def cot_time(value):
     return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -334,6 +350,32 @@ def install_tak_inbound_schema(conn):
             PRIMARY KEY(event_id, cot_uid, cot_time)
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS tak_map_layers (
+            id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            color TEXT NOT NULL,
+            opacity REAL NOT NULL,
+            geojson TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS tak_video_feeds (
+            id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            protocol TEXT NOT NULL,
+            url TEXT NOT NULL,
+            latitude REAL,
+            longitude REAL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
 
 
 def is_echo_cot(conn, sender_uid: str | None, cot_uid: str) -> str | None:
@@ -503,6 +545,251 @@ def register_tak(app, identity, store, settings):
                 (event_id,),
             ).fetchall()
         return {"items": [dict(row) for row in rows]}
+
+    @app.get("/api/events/{event_id}/tak/map-state")
+    def tak_map_state(event_id: str, user=Depends(identity)):
+        configured = bool(settings and settings.event_id == event_id)
+        ots_host = (settings.cot_host if configured else os.getenv("OPS_TAK_COT_HOST", "47.238.64.250")).strip()
+        ots_map_url = os.getenv("OPS_TAK_MAP_URL", f"https://{ots_host}/map").strip()
+        ots_dashboard_url = os.getenv("OPS_TAK_DASHBOARD_URL", f"https://{ots_host}/dashboard").strip()
+        with store.connect() as conn:
+            install_tak_inbound_schema(conn)
+            inbound_rows = conn.execute(
+                """SELECT cot_uid, cot_time, kind, data, received_at
+                   FROM tak_inbound_events
+                   WHERE event_id=?
+                   ORDER BY received_at DESC LIMIT 200""",
+                (event_id,),
+            ).fetchall()
+            delivery_rows = conn.execute(
+                """SELECT kind, operation_id, cot_uid, payload, status, recipient_uid, actor, created_at, received_at
+                   FROM tak_deliveries
+                   WHERE event_id=?
+                   ORDER BY created_at DESC LIMIT 200""",
+                (event_id,),
+            ).fetchall()
+            layer_rows = conn.execute(
+                """SELECT id, name, kind, color, opacity, geojson, created_by, created_at
+                   FROM tak_map_layers
+                   WHERE event_id=?
+                   ORDER BY created_at DESC LIMIT 50""",
+                (event_id,),
+            ).fetchall()
+
+        seen_uids = set()
+        entities = []
+        for row in inbound_rows:
+            uid = row["cot_uid"]
+            if uid in seen_uids:
+                continue
+            seen_uids.add(uid)
+            data = json.loads(row["data"])
+            lat, lon = data.get("latitude"), data.get("longitude")
+            if lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180 or (lat == 0 and lon == 0):
+                continue
+            cot_type = data.get("cot_type") or ""
+            layer_group = (
+                "geochat" if row["kind"] == "message"
+                else "friendly_pli" if cot_type.startswith("a-f-")
+                else "alerts" if cot_type.startswith(("a-h-", "a-u-", "b-a-"))
+                else "markers"
+            )
+            entities.append({
+                "uid": uid,
+                "source": "inbound_cot",
+                "layer": layer_group,
+                "cot_type": cot_type,
+                "callsign": data.get("callsign") or uid,
+                "remarks": data.get("remarks") or "",
+                "latitude": lat,
+                "longitude": lon,
+                "time": data.get("cot_time") or row["cot_time"],
+                "stale": data.get("stale"),
+            })
+
+        outbound = []
+        for row in delivery_rows:
+            payload = json.loads(row["payload"])
+            lat = payload.get("latitude")
+            lon = payload.get("longitude")
+            if (lat is None or lon is None) and isinstance(payload.get("reference_point"), list) and len(payload["reference_point"]) == 2:
+                lat, lon = payload["reference_point"]
+            if lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180:
+                continue
+            outbound.append({
+                "uid": row["cot_uid"],
+                "source": "outbound_cot",
+                "layer": "friendly_pli" if row["kind"] == "peer_pli" else "geochat" if row["kind"] == "report" else "markers",
+                "kind": row["kind"],
+                "callsign": payload.get("callsign") or payload.get("title") or row["cot_uid"],
+                "remarks": payload.get("text") or payload.get("remarks") or "",
+                "latitude": lat,
+                "longitude": lon,
+                "status": row["status"],
+                "time": row["received_at"] or row["created_at"],
+            })
+
+        layers = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "kind": row["kind"],
+                "color": row["color"],
+                "opacity": row["opacity"],
+                "geojson": json.loads(row["geojson"]),
+                "created_by": row["created_by"],
+                "created_at": row["created_at"],
+            }
+            for row in layer_rows
+        ]
+        return {
+            "configured": configured,
+            "recipient_uid": settings.recipient_uid if configured else None,
+            "sender_uid": settings.sender_uid if configured else None,
+            "report_reference_point": list(settings.report_point) if configured and settings.report_point else None,
+            "ots_host": ots_host,
+            "ots_map_url": ots_map_url,
+            "ots_dashboard_url": ots_dashboard_url,
+            "entities": entities,
+            "outbound": outbound,
+            "layers": layers,
+        }
+
+    @app.get("/api/events/{event_id}/tak/layers")
+    def list_tak_layers(event_id: str, user=Depends(identity)):
+        with store.connect() as conn:
+            install_tak_inbound_schema(conn)
+            rows = conn.execute(
+                """SELECT id, name, kind, color, opacity, geojson, created_by, created_at
+                   FROM tak_map_layers
+                   WHERE event_id=?
+                   ORDER BY created_at DESC LIMIT 50""",
+                (event_id,),
+            ).fetchall()
+        return {
+            "items": [
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "kind": row["kind"],
+                    "color": row["color"],
+                    "opacity": row["opacity"],
+                    "geojson": json.loads(row["geojson"]),
+                    "created_by": row["created_by"],
+                    "created_at": row["created_at"],
+                }
+                for row in rows
+            ]
+        }
+
+    @app.post("/api/events/{event_id}/tak/layers", status_code=201)
+    def create_tak_layer(event_id: str, body: TacticalLayerCreate, user=Depends(identity)):
+        if user["role"] != "dispatcher":
+            raise HTTPException(403, "只有调度员可以添加战术图层")
+        name = body.name.strip()
+        if not name or INVALID_XML.search(name):
+            raise HTTPException(422, "请输入有效的图层名称")
+        encoded = dump(body.geojson)
+        if len(encoded) > 1_048_576:
+            raise HTTPException(413, "图层数据过大（上限 1 MB）")
+        if body.kind == "xyz":
+            tile_url = str(body.geojson.get("url") or "").strip()
+            if not tile_url.startswith(("https://", "http://")) or "{z}" not in tile_url:
+                raise HTTPException(422, "XYZ 瓦片图层需要包含 {z}/{x}/{y} 的 http(s) 地址")
+        elif body.geojson.get("type") not in {"FeatureCollection", "Feature", "Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon", "GeometryCollection"}:
+            raise HTTPException(422, "图层必须为合法的 GeoJSON 对象")
+        layer_id = "layer-" + uuid4().hex[:16]
+        created_at = cot_time(datetime.now(timezone.utc))
+        with store.connect(write=True) as conn:
+            install_tak_inbound_schema(conn)
+            conn.execute(
+                """INSERT INTO tak_map_layers
+                   (id, event_id, name, kind, color, opacity, geojson, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (layer_id, event_id, name, body.kind, body.color, body.opacity, encoded, user["actor"], created_at),
+            )
+        return {
+            "id": layer_id,
+            "name": name,
+            "kind": body.kind,
+            "color": body.color,
+            "opacity": body.opacity,
+            "geojson": body.geojson,
+            "created_by": user["actor"],
+            "created_at": created_at,
+        }
+
+    @app.delete("/api/events/{event_id}/tak/layers/{layer_id}", status_code=204)
+    def delete_tak_layer(event_id: str, layer_id: str, user=Depends(identity)):
+        if user["role"] != "dispatcher":
+            raise HTTPException(403, "只有调度员可以删除战术图层")
+        with store.connect(write=True) as conn:
+            install_tak_inbound_schema(conn)
+            deleted = conn.execute(
+                "DELETE FROM tak_map_layers WHERE event_id=? AND id=?",
+                (event_id, layer_id),
+            ).rowcount
+        if not deleted:
+            raise HTTPException(404, "找不到指定的战术图层")
+        return Response(status_code=204)
+
+    @app.get("/api/events/{event_id}/tak/videos")
+    def list_tak_videos(event_id: str, user=Depends(identity)):
+        with store.connect() as conn:
+            install_tak_inbound_schema(conn)
+            rows = conn.execute(
+                """SELECT id, name, protocol, url, latitude, longitude, created_by, created_at
+                   FROM tak_video_feeds
+                   WHERE event_id=?
+                   ORDER BY created_at DESC LIMIT 36""",
+                (event_id,),
+            ).fetchall()
+        return {"items": [dict(row) for row in rows]}
+
+    @app.post("/api/events/{event_id}/tak/videos", status_code=201)
+    def create_tak_video(event_id: str, body: VideoFeedCreate, user=Depends(identity)):
+        if user["role"] != "dispatcher":
+            raise HTTPException(403, "只有调度员可以接入即时影像源")
+        name = body.name.strip()
+        url = body.url.strip()
+        if not name or INVALID_XML.search(name):
+            raise HTTPException(422, "请输入有效的影像通道名称")
+        if body.protocol != "local_camera" and not url.startswith(("https://", "http://")):
+            raise HTTPException(422, "请输入以 http:// 或 https:// 开头的实时视频流地址")
+        video_id = "vid-" + uuid4().hex[:16]
+        created_at = cot_time(datetime.now(timezone.utc))
+        with store.connect(write=True) as conn:
+            install_tak_inbound_schema(conn)
+            conn.execute(
+                """INSERT INTO tak_video_feeds
+                   (id, event_id, name, protocol, url, latitude, longitude, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (video_id, event_id, name, body.protocol, url, body.latitude, body.longitude, user["actor"], created_at),
+            )
+        return {
+            "id": video_id,
+            "name": name,
+            "protocol": body.protocol,
+            "url": url,
+            "latitude": body.latitude,
+            "longitude": body.longitude,
+            "created_by": user["actor"],
+            "created_at": created_at,
+        }
+
+    @app.delete("/api/events/{event_id}/tak/videos/{video_id}", status_code=204)
+    def delete_tak_video(event_id: str, video_id: str, user=Depends(identity)):
+        if user["role"] != "dispatcher":
+            raise HTTPException(403, "只有调度员可以移除影像源")
+        with store.connect(write=True) as conn:
+            install_tak_inbound_schema(conn)
+            deleted = conn.execute(
+                "DELETE FROM tak_video_feeds WHERE event_id=? AND id=?",
+                (event_id, video_id),
+            ).rowcount
+        if not deleted:
+            raise HTTPException(404, "找不到指定的影像源")
+        return Response(status_code=204)
 
     return transport
 

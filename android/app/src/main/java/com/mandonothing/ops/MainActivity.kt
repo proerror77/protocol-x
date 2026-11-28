@@ -415,7 +415,9 @@ class MainActivity : Activity() {
         if (previous == null) {
             showConnectionForm()
             restoreFieldLogin()
-            handleEmailLoginIntent(intent)
+            if (!handlePasskeyCallbackIntent(intent)) {
+                handleEmailLoginIntent(intent)
+            }
         } else {
             client = previous.client
             events = previous.events
@@ -441,6 +443,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (handlePasskeyCallbackIntent(intent)) return
         if (handleEmailLoginIntent(intent)) return
         if (intent.hasExtra("field_event")) {
             fieldNotice = intent
@@ -579,28 +582,36 @@ class MainActivity : Activity() {
         observeWorkspace()
         channelPoll = scope.launch {
             while (true) {
+                if (!commGateway.networkState.value.hasInternet && !commGateway.networkState.value.serverReachable) {
+                    delay(5_000)
+                    continue
+                }
                 syncChannel(wait = 18)
                 channelLoad?.join()
                 delay(if (client?.channelFeedSupported != false || section == Section.LIVE) 1_000 else 3_000)
             }
         }
         incomingPoll = scope.launch {
+            var incomingBackoffMs = 5_000L
             while (true) {
                 val active = client
                 val event = eventId
-                if (active?.bound == true && active.privateCallsEnabled && event != null &&
+                val online = commGateway.networkState.value.hasInternet || commGateway.networkState.value.serverReachable
+                if (online && active?.bound == true && active.privateCallsEnabled && event != null &&
                     conference == null && callDialog == null && !placingCall) {
                     try {
                         val call = active.incomingPrivateCall(event).optJSONObject("call")
+                        incomingBackoffMs = 5_000L
                         if (call != null && visible && active === client && event == eventId)
                             offerIncoming(active, event, call)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
-                        // Resume polling after a transient connection error.
+                        // Exponential backoff on transient connection error to save cellular tail power.
+                        incomingBackoffMs = (incomingBackoffMs * 2).coerceAtMost(20_000L)
                     }
                 }
-                delay(2_500)
+                delay(incomingBackoffMs)
             }
         }
     }
@@ -1104,12 +1115,65 @@ class MainActivity : Activity() {
             put(form, back, 7)
             setLoginBusyControls(listOf(create, back))
             create.setOnClickListener {
-                runFieldLogin(service, "正在核对身份…") {
-                    check(Build.VERSION.SDK_INT >= 28) { "请使用 Android 9 或更新版本创建 Passkey" }
-                    FieldPasskey.signIn(this@MainActivity, service, token)
-                }
+                launchWebPasskeyAuth(service, token)
             }
             create.performClick()
+        }
+        return true
+    }
+
+    private fun launchWebPasskeyAuth(service: OpsClient, invite: String? = null) {
+        if (loginJob?.isActive == true || client != null) return
+        val state = FieldPasskey.newHandoffState()
+        getPreferences(MODE_PRIVATE).edit()
+            .putString("passkey_handoff_state", state)
+            .putString("passkey_handoff_server", service.origin)
+            .putLong("passkey_handoff_ts", System.currentTimeMillis())
+            .apply()
+        try {
+            FieldPasskey.launchWebAuth(this, state, invite)
+            if (::feedback.isInitialized) {
+                feedback.text = "已在浏览器打开 Passkey 验证，完成后将自动返回…"
+            }
+        } catch (_: Exception) {
+            if (::feedback.isInitialized) {
+                feedback.text = "无法打开系统浏览器，请确认已安装浏览器后重试"
+            }
+        }
+    }
+
+    private fun handlePasskeyCallbackIntent(intent: Intent): Boolean {
+        val uri = intent.data ?: return false
+        if (intent.action != Intent.ACTION_VIEW || uri.scheme != "protocolx" || uri.host != "passkey-callback") {
+            return false
+        }
+        val code = uri.getQueryParameter("code")?.takeIf { it.length in 22..128 } ?: return false
+        val state = uri.getQueryParameter("state")?.takeIf { it.length in 16..128 } ?: return false
+        val prefs = getPreferences(MODE_PRIVATE)
+        val expectedState = prefs.getString("passkey_handoff_state", null)
+        val savedOrigin = prefs.getString("passkey_handoff_server", null)
+        val startedAt = prefs.getLong("passkey_handoff_ts", 0L)
+        prefs.edit()
+            .remove("passkey_handoff_state")
+            .remove("passkey_handoff_server")
+            .remove("passkey_handoff_ts")
+            .apply()
+        if (client != null) {
+            explainAccountSwitch()
+            return true
+        }
+        if (expectedState == null || expectedState != state || System.currentTimeMillis() - startedAt > 5 * 60_000L) {
+            if (::feedback.isInitialized) feedback.text = "Passkey 登录状态已过期，请重新点击登录"
+            return true
+        }
+        val service = try {
+            OpsClient(savedOrigin ?: configuredServer(), "", BuildConfig.DEBUG, "")
+        } catch (_: IllegalArgumentException) {
+            if (::feedback.isInitialized) feedback.text = "服务器地址无效，请先切换服务器"
+            return true
+        }
+        runFieldLogin(service, "正在完成 Passkey 登录…") {
+            service.exchangePasskeyHandoff(code, state)
         }
         return true
     }
@@ -1132,11 +1196,10 @@ class MainActivity : Activity() {
             .setMessage(person.getString("name") + " · " + person.getString("callsign") + "\n" + groups)
             .setNegativeButton("取消", null)
             .setPositiveButton(if (passkey) "创建 Passkey" else "确认登录") { _, _ ->
-                runFieldLogin(service, if (passkey) "正在登记 Passkey…" else "正在登录…") {
-                    if (passkey) {
-                        check(Build.VERSION.SDK_INT >= 28) { "此设备系统版本不支持 Passkey" }
-                        FieldPasskey.signIn(this@MainActivity, service, invite)
-                    } else service.bind(invite)
+                if (passkey) {
+                    launchWebPasskeyAuth(service, invite)
+                } else {
+                    runFieldLogin(service, "正在登录…") { service.bind(invite) }
                 }
             }.show()
     }
@@ -1148,10 +1211,18 @@ class MainActivity : Activity() {
             feedback.text = "当前配置的服务器地址无效，请先切换服务器"
             return
         }
-        runFieldLogin(service, "正在打开 Passkey…") {
-            check(Build.VERSION.SDK_INT >= 28) { "此设备系统版本不支持 Passkey" }
-            check(service.passkeyStatus().optBoolean("enabled")) { "项目尚未启用 Passkey" }
-            FieldPasskey.signIn(this@MainActivity, service)
+        scope.launch {
+            setLoginBusy(true, "正在准备 Passkey 登录…")
+            try {
+                check(service.passkeyStatus().optBoolean("enabled")) { "项目尚未启用 Passkey" }
+                setLoginBusy(false)
+                launchWebPasskeyAuth(service)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                setLoginBusy(false)
+                feedback.text = errorMessage(error)
+            }
         }
     }
 
@@ -1364,38 +1435,43 @@ class MainActivity : Activity() {
 
     private fun buildWorkspaceHeader() {
         workspaceHeader.removeAllViews()
-        workspaceHeader.setPadding(dp(16), dp(8), dp(16), dp(8))
-        workspaceHeader.setBackgroundColor(BACKGROUND)
+        workspaceHeader.setPadding(dp(16), dp(10), dp(16), dp(10))
+        workspaceHeader.setBackgroundColor(DOCK)
         val top = row(workspaceHeader)
-        val mark = text("X", 18, ON_ACCENT, true).apply {
+        val mark = text("X", 17, ON_ACCENT, true).apply {
             gravity = Gravity.CENTER
-            background = panelColor(ACTIVE, 9, ACTIVE)
+            background = panelColor(ACTIVE, 9, ACCENT)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        top.addView(mark, LinearLayout.LayoutParams(dp(28), dp(28)))
+        top.addView(mark, LinearLayout.LayoutParams(dp(32), dp(32)))
         val identity = column()
-        identity.addView(text(getString(R.string.app_name), 20, INK, true).apply { letterSpacing = -0.025f })
+        identity.addView(text(getString(R.string.app_name), 19, INK, true).apply { letterSpacing = -0.02f })
         val roleName = if (role == "dispatcher") "中控调度" else "现场人员"
         val person = client?.profile?.optString("name").orEmpty()
         identity.addView(text(if (person.isBlank() || person == callsign) "$callsign · $roleName"
             else "$person · $callsign · $roleName", 12, MUTED))
-        addWeighted(top, identity, 8)
+        addWeighted(top, identity, 10)
         workspaceMenu = button("更多").apply {
+            minHeight = dp(40)
+            setTextSize(14f)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
             setOnClickListener { showWorkspaceMenu() }
         }
         top.addView(workspaceMenu, LinearLayout.LayoutParams(WRAP, WRAP))
         val navigation = row(workspaceHeader).apply {
-            setPadding(dp(4), dp(2), dp(4), dp(2))
-            background = panelColor(PANEL, 13, CARD_BORDER)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = panelColor(BACKGROUND, 12, CARD_BORDER)
         }
         sectionTabs = listOf(Section.LIVE, Section.TASKS).associateWith { area ->
             button(area.label).apply {
+                minHeight = dp(42)
+                setTextSize(15f)
                 setOnClickListener { showSection(if (area == Section.LIVE && client?.bound == true) Section.CHANNELS else area) }
-                addWeighted(navigation, this, if (area == Section.LIVE) 0 else 8)
+                addWeighted(navigation, this, if (area == Section.LIVE) 0 else 6)
             }
         }
         connectionStatus = liveText().apply { visibility = View.GONE }
-        put(workspaceHeader, connectionStatus, 5)
+        put(workspaceHeader, connectionStatus, 6)
         workspaceHeader.visibility = View.VISIBLE
     }
 
@@ -1635,8 +1711,15 @@ class MainActivity : Activity() {
 
     private fun showRadioTools() {
         val actions = mutableListOf<Pair<String, () -> Unit>>("活动记录" to { openRecords() })
-        if (radio?.kind == "group" && client?.bound == true)
+        if (radio?.kind == "group" && client?.bound == true) {
             actions.add("通信诊断" to { showNearbyDiagnostics() })
+            val powerModeLabel = if (com.mandonothing.ops.comm.rns.RnsRuntimeService.loadPowerMode(this)) {
+                "应急全开"
+            } else {
+                "常规省电"
+            }
+            actions.add("离线省电策略 · $powerModeLabel" to { chooseRadioPowerMode() })
+        }
         val previous = groupBeforeDirect
         if (client?.fieldEnabled == true) {
             if (radio?.kind == "direct" && previous != null && groups().any { it.optString("id") == previous.id }) {
@@ -1666,29 +1749,33 @@ class MainActivity : Activity() {
 
     private fun buildVoiceDock() {
         voiceDock.removeAllViews()
-        voiceDock.setPadding(dp(16), dp(6), dp(16), dp(12))
+        voiceDock.setPadding(dp(16), dp(0), dp(16), dp(14))
         voiceDock.setBackgroundColor(DOCK)
+        val divider = View(this).apply { setBackgroundColor(CARD_BORDER) }
+        voiceDock.addView(divider, LinearLayout.LayoutParams(MATCH, dp(1)).apply { bottomMargin = dp(8) })
         dockSummary = row(voiceDock)
         dockTarget = text("", 14, INK, true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         addWeighted(dockSummary, dockTarget)
-        speakerLabel = text("", 13, ACCENT)
+        speakerLabel = text("", 13, ACCENT, true)
         addWeighted(dockSummary, speakerLabel, 8)
         voiceLabel = liveText()
         pttHint = text("", 13, MUTED).apply { gravity = Gravity.CENTER }
-        put(voiceDock, pttHint, 3)
+        put(voiceDock, pttHint, 4)
         pttButton = createPushToTalkButton()
-        put(voiceDock, pttButton, 6)
+        put(voiceDock, pttButton, 8)
     }
 
     private fun createPushToTalkButton() = button("按住说话 · PTT", primary = true).apply {
-        minimumHeight = dp(92)
-        minHeight = dp(92)
-        background = RippleDrawable(ColorStateList.valueOf(0x32FFFFFF), panelColor(ACTIVE, 46, ACTIVE), null)
+        minimumHeight = dp(96)
+        minHeight = dp(96)
+        backgroundTintList = null
+        background = RippleDrawable(ColorStateList.valueOf(0x36FFFFFF), panelColor(ACTIVE, 48, ACCENT), null)
         setTypeface(typeface, Typeface.BOLD)
-        setTextSize(22f)
+        setTextSize(21f)
+        letterSpacing = 0.02f
         contentDescription = "按住说话，松开结束"
         var activePointer = MotionEvent.INVALID_POINTER_ID
         var nearbyHold = false
@@ -1761,7 +1848,12 @@ class MainActivity : Activity() {
         }
         sectionTabs.forEach { (area, tab) ->
             tab.isSelected = area == selectedTab
-            tab.backgroundTintList = ColorStateList.valueOf(if (tab.isSelected) CHANNEL else PANEL)
+            tab.backgroundTintList = null
+            tab.background = if (tab.isSelected) {
+                RippleDrawable(ColorStateList.valueOf(0x22F6CA97), panelColor(CHANNEL, 9, BORDER_ACTIVE), null)
+            } else {
+                RippleDrawable(ColorStateList.valueOf(0x18FFFFFF), panelColor(Color.TRANSPARENT, 9, Color.TRANSPARENT), null)
+            }
             tab.setTextColor(if (tab.isSelected) ACCENT else MUTED)
         }
         renderSpeaker()
@@ -2059,8 +2151,8 @@ class MainActivity : Activity() {
         }
         filtered.forEach { task ->
             val item = column().apply {
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = RippleDrawable(ColorStateList.valueOf(0x22F6CA97), panelColor(PANEL, 10, CARD_BORDER), null)
+                setPadding(dp(15), dp(13), dp(15), dp(13))
+                background = RippleDrawable(ColorStateList.valueOf(0x22F6CA97), panelColor(PANEL, 14, CARD_BORDER), null)
                 isFocusable = true
                 setOnClickListener {
                     taskDetailKey = task.getJSONObject("ref").refKey()
@@ -2068,16 +2160,16 @@ class MainActivity : Activity() {
                     showSection(Section.TASK_DETAIL)
                 }
             }
-            put(tasksList, item, 9)
+            put(tasksList, item, 10)
             taskHeading(item, task, 16)
-            put(item, text(taskMetadata(task), 12, MUTED), 4)
+            put(item, text(taskMetadata(task), 13, MUTED), 5)
             val next = nextTaskAction(task)?.getString("label")
             val plan = arrivalCards[task.getJSONObject("ref").optString("id")]
             if (plan != null) {
                 val players = plan.optJSONArray("players")?.objects().orEmpty().joinToString("、") { it.optString("name") }
-                put(item, text("球员接待 · " + plan.optString("flight") + " · " + players, 13, ONLINE), 4)
+                put(item, text("球员接待 · " + plan.optString("flight") + " · " + players, 13, ONLINE, true), 5)
             }
-            put(item, text((if (plan != null) "查看接待卡" else next ?: "查看任务详情") + "  ›", 13, ACCENT), 6)
+            put(item, text((if (plan != null) "查看接待卡" else next ?: "查看任务详情") + "  ›", 13, ACCENT, true), 8)
         }
     }
 
@@ -2103,14 +2195,14 @@ class MainActivity : Activity() {
         addWeighted(header, text(task.getString("title"), size, INK, true))
         val stage = taskStage(task)
         val style = when (stage) {
-            TaskStage.WAITING, TaskStage.DECLINED -> Color.rgb(246, 216, 150) to Color.rgb(61, 48, 28)
-            TaskStage.DONE -> ONLINE to Color.rgb(23, 57, 49)
-            else -> ACCENT to CHANNEL
+            TaskStage.WAITING, TaskStage.DECLINED -> Triple(Color.rgb(251, 191, 36), WARN_BG, Color.rgb(112, 82, 24))
+            TaskStage.DONE -> Triple(ONLINE, ONLINE_BG, Color.rgb(32, 92, 72))
+            else -> Triple(ACCENT, CHANNEL, BORDER_ACTIVE)
         }
         header.addView(text(stage.label, 12, style.first, true).apply {
-            setPadding(dp(6), dp(3), dp(6), dp(3))
-            background = panelColor(style.second, 5, style.second)
-        }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(6) })
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = panelColor(style.second, 7, style.third)
+        }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) })
     }
 
     private fun renderTaskDetail() {
@@ -3091,12 +3183,12 @@ class MainActivity : Activity() {
     }
 
     private fun conversationBubble(mine: Boolean) = column().apply {
-        setPadding(dp(12), dp(9), dp(12), dp(9))
-        background = panelColor(if (mine) CHANNEL else PANEL, 12, CARD_BORDER)
+        setPadding(dp(14), dp(11), dp(14), dp(11))
+        background = panelColor(if (mine) CHANNEL else PANEL, 14, if (mine) BORDER_ACTIVE else CARD_BORDER)
         conversation.addView(this, LinearLayout.LayoutParams(MATCH, WRAP).apply {
-            marginStart = if (mine) dp(32) else 0
+            marginStart = if (mine) dp(28) else 0
             marginEnd = if (mine) 0 else dp(24)
-            topMargin = dp(8)
+            topMargin = dp(9)
         })
     }
 
@@ -3858,16 +3950,39 @@ class MainActivity : Activity() {
         channelSendStatus.visibility = View.VISIBLE
     }
 
+    private fun chooseRadioPowerMode(onChanged: (() -> Unit)? = null) {
+        val currentEmergency = com.mandonothing.ops.comm.rns.RnsRuntimeService.loadPowerMode(this)
+        val options = arrayOf(
+            "常规省电（推荐）\n公网在线时休眠 Wi-Fi Aware / 蓝牙，断网自动拉起",
+            "应急全开\n公网在线也预热离线射频，进盲区 0 秒无缝切换",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("离线射频省电策略")
+            .setSingleChoiceItems(options, if (currentEmergency) 1 else 0) { dialog, which ->
+                val emergency = which == 1
+                com.mandonothing.ops.comm.rns.RnsRuntimeService.setEmergencyKeepRadiosOn(this, emergency)
+                onChanged?.invoke()
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun showNearbyDiagnostics() {
         val panel = text("", 15, INK).apply { setPadding(dp(24), dp(12), dp(24), dp(20)) }
+        lateinit var update: () -> Unit
         val shown = AlertDialog.Builder(this).setTitle("通信诊断").setView(panel)
+            .setNeutralButton("切换省电策略", null)
             .setPositiveButton("关闭", null).create()
-        fun update() {
+        update = {
             panel.text = commGateway.formatDiagnostics { millis ->
                 recordTime(Instant.ofEpochMilli(millis).toString())
             }
         }
         shown.show()
+        shown.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            chooseRadioPowerMode(onChanged = update)
+        }
         update()
         val refresh = scope.launch {
             commGateway.networkState.collect { update() }
@@ -5717,10 +5832,15 @@ class MainActivity : Activity() {
             }
         }
         volumeControlStream = if (joined) AudioManager.STREAM_VOICE_CALL else AudioManager.USE_DEFAULT_STREAM_TYPE
-        pttButton.backgroundTintList = ColorStateList.valueOf(
-            if (!pttButton.isEnabled) CARD_BORDER else if (state == PttPhase.SPEAKING) ACCENT else ACTIVE
-        )
-        pttButton.setTextColor(if (pttButton.isEnabled) ON_ACCENT else MUTED)
+        pttButton.backgroundTintList = null
+        val (pttFill, pttRim, pttInk) = when {
+            !pttButton.isEnabled -> Triple(CHANNEL, CARD_BORDER, MUTED)
+            state == PttPhase.SPEAKING -> Triple(TRANSMIT, TRANSMIT_RIM, Color.WHITE)
+            state == PttPhase.REQUESTING -> Triple(Color.rgb(217, 119, 6), ACCENT, Color.WHITE)
+            else -> Triple(ACTIVE, ACCENT, ON_ACCENT)
+        }
+        pttButton.background = RippleDrawable(ColorStateList.valueOf(0x36FFFFFF), panelColor(pttFill, 48, pttRim), null)
+        pttButton.setTextColor(pttInk)
         renderSpeaker()
         if (section == Section.CHANNELS) renderChannelDirectory()
         updateBottomControls()
@@ -5747,7 +5867,14 @@ class MainActivity : Activity() {
             PttPhase.REQUESTING -> "申请话权"
             PttPhase.SPEAKING -> "发言中"
         }
-        channelConnection.setTextColor(if (voiceState == PttPhase.LISTENING || voiceState == PttPhase.SPEAKING) ONLINE else MUTED)
+        val (connInk, connBg, connBorder) = when {
+            voiceState == PttPhase.SPEAKING -> Triple(SEND_ERROR, Color.rgb(66, 26, 30), Color.rgb(153, 52, 58))
+            voiceState == PttPhase.LISTENING && !channelReceiveMuted -> Triple(ONLINE, ONLINE_BG, Color.rgb(32, 92, 72))
+            voiceState == PttPhase.REQUESTING || voiceState == PttPhase.CONNECTING -> Triple(ACCENT, WARN_BG, Color.rgb(112, 82, 24))
+            else -> Triple(MUTED, DOCK, CARD_BORDER)
+        }
+        channelConnection.setTextColor(connInk)
+        channelConnection.background = panelColor(connBg, 8, connBorder)
         channelState.text = when {
             client?.bound == true && radio == null -> when {
                 directoryData.has("channels") -> "暂无分配的频道"
@@ -5906,13 +6033,18 @@ class MainActivity : Activity() {
     private fun input(label: String, type: Int) = EditText(this).apply {
         hint = label
         inputType = type
+        minHeight = dp(48)
         setTextColor(INK)
         setHintTextColor(MUTED)
-        setTextSize(16f)
+        setTextSize(15f)
+        setPadding(dp(14), dp(11), dp(14), dp(11))
+        background = panelColor(DOCK, 10, CARD_BORDER)
     }
 
     private fun dropdown(values: List<String>) = Spinner(this).apply {
         minimumHeight = dp(48)
+        background = panelColor(DOCK, 10, CARD_BORDER)
+        setPadding(dp(10), dp(4), dp(10), dp(4))
         setChoices(this, values)
     }
 
@@ -5922,7 +6054,7 @@ class MainActivity : Activity() {
 
     private fun card(container: LinearLayout, color: Int = PANEL) = column().apply {
         background = panelColor(color, 14, CARD_BORDER)
-        setPadding(dp(16), dp(15), dp(16), dp(15))
+        setPadding(dp(16), dp(16), dp(16), dp(16))
         put(container, this, 14)
     }
 
@@ -5936,6 +6068,7 @@ class MainActivity : Activity() {
         text = value
         setTextSize(size.toFloat())
         setTextColor(color)
+        setLineSpacing(dp(2).toFloat(), 1f)
         if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
@@ -5943,14 +6076,19 @@ class MainActivity : Activity() {
         text = label
         isAllCaps = false
         minHeight = dp(48)
-        setTextSize(16f)
+        setTextSize(15f)
+        setPadding(dp(16), dp(10), dp(16), dp(10))
         setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(MUTED, INK)))
-        val fill = if (primary) ACTIVE else CARD_BORDER
-        if (primary) setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(MUTED, ON_ACCENT)))
-        background = RippleDrawable(ColorStateList.valueOf(0x24FFFFFF), panelColor(fill, 10, fill), null)
+        val fill = if (primary) ACTIVE else CHANNEL
+        val stroke = if (primary) ACCENT else CARD_BORDER
+        if (primary) {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(MUTED, ON_ACCENT)))
+        }
+        background = RippleDrawable(ColorStateList.valueOf(0x24FFFFFF), panelColor(fill, 10, stroke), null)
         backgroundTintList = ColorStateList(
             arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-            intArrayOf(BACKGROUND, fill),
+            intArrayOf(DOCK, fill),
         )
     }
 
@@ -6045,21 +6183,26 @@ class MainActivity : Activity() {
         private const val HELP = "request_assistance"
         private const val VIDEO_IDLE_TEXT = "等待现场画面"
         private const val DEFAULT_ADDRESS = "https://47.238.64.250:9443"
-        private val BACKGROUND = Color.rgb(16, 18, 26)
-        private val PANEL = Color.rgb(26, 29, 41)
-        private val CHANNEL = Color.rgb(35, 39, 55)
-        private val DOCK = Color.rgb(20, 22, 32)
-        private val CARD_BORDER = Color.rgb(53, 57, 75)
-        private val INK = Color.rgb(247, 243, 239)
-        private val MUTED = Color.rgb(184, 186, 201)
-        private val ONLINE = Color.rgb(150, 224, 194)
-        private val NETWORK_ROUTE = Color.rgb(139, 189, 252)
-        private val WIFI_ROUTE = Color.rgb(114, 216, 182)
-        private val BLE_ROUTE = Color.rgb(204, 177, 249)
-        private val SEND_ERROR = Color.rgb(255, 161, 161)
+        private val BACKGROUND = Color.rgb(11, 14, 20)
+        private val PANEL = Color.rgb(19, 24, 34)
+        private val CHANNEL = Color.rgb(27, 34, 48)
+        private val DOCK = Color.rgb(15, 19, 27)
+        private val CARD_BORDER = Color.rgb(35, 44, 61)
+        private val BORDER_ACTIVE = Color.rgb(74, 66, 56)
+        private val INK = Color.rgb(241, 245, 249)
+        private val MUTED = Color.rgb(148, 163, 184)
+        private val ONLINE = Color.rgb(52, 211, 153)
+        private val ONLINE_BG = Color.rgb(18, 46, 39)
+        private val WARN_BG = Color.rgb(52, 39, 18)
+        private val TRANSMIT = Color.rgb(220, 38, 38)
+        private val TRANSMIT_RIM = Color.rgb(248, 113, 113)
+        private val NETWORK_ROUTE = Color.rgb(96, 165, 250)
+        private val WIFI_ROUTE = Color.rgb(52, 211, 153)
+        private val BLE_ROUTE = Color.rgb(192, 132, 252)
+        private val SEND_ERROR = Color.rgb(248, 113, 113)
         private val ACCENT = Color.rgb(246, 202, 151)
-        private val ACTIVE = Color.rgb(240, 187, 126)
-        private val ON_ACCENT = Color.rgb(38, 24, 18)
+        private val ACTIVE = Color.rgb(240, 190, 132)
+        private val ON_ACCENT = Color.rgb(26, 18, 10)
         private val RECORD_TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
     }
 }

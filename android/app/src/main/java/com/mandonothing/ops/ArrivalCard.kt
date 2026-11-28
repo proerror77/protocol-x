@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.Gravity
 import android.view.View
@@ -66,12 +67,12 @@ internal class ArrivalCardView(
     private val event: String,
     val planId: String,
 ) : LinearLayout(context) {
-    private val label = label("", 19, true)
+    private val label = label("", 18, true, INK)
     private val portraits = LinearLayout(context)
-    private val flight = label("", 16, true)
-    private val countdown = label("", 25, true, Color.rgb(154, 235, 205))
+    private val flight = label("", 15, true, ACCENT)
+    private val countdown = label("", 23, true, ONLINE)
     private val estimate = label("", 13, color = MUTED)
-    private val facts = label("", 15)
+    private val facts = label("", 14, color = INK)
     private val maps = Button(context).apply { text = "Google Maps 路线" }
     private val uber = Button(context)
     private var data = JSONObject()
@@ -86,16 +87,26 @@ internal class ArrivalCardView(
 
     init {
         orientation = VERTICAL
-        setPadding(dp(13), dp(13), dp(13), dp(13))
+        setPadding(dp(15), dp(15), dp(15), dp(15))
         addView(label)
         val strip = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = true
             addView(portraits)
         }
-        addView(strip, item(10))
+        addView(strip, item(12))
         addView(flight, item(12))
-        addView(countdown, item(12))
-        addView(estimate, item(3))
+        val countdownBox = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(13), dp(11), dp(13), dp(11))
+            background = GradientDrawable().apply {
+                setColor(ONLINE_BG)
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), ONLINE_BORDER)
+            }
+            addView(countdown)
+            addView(estimate, item(3))
+        }
+        addView(countdownBox, item(10))
         addView(facts, item(12))
         addView(maps, item(8))
         addView(uber, item(4))
@@ -174,7 +185,14 @@ internal class ArrivalCardView(
             val name = player.getString("name")
             val tile = LinearLayout(context).apply { orientation = VERTICAL }
             portraits.addView(tile, LayoutParams(dp(116), LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
-            val frame = FrameLayout(context).apply { setBackgroundColor(Color.rgb(53, 57, 75)) }
+            val frame = FrameLayout(context).apply {
+                background = GradientDrawable().apply {
+                    setColor(FRAME_BG)
+                    cornerRadius = dp(10).toFloat()
+                    setStroke(dp(1), FRAME_BORDER)
+                }
+                clipToOutline = true
+            }
             tile.addView(frame, LayoutParams(LayoutParams.MATCH_PARENT, dp(113)))
             val hasPhoto = photos?.has(id) == true
             val fallback = label(if (hasPhoto) "照片加载中" else "待补照片", 13, color = MUTED).apply { gravity = Gravity.CENTER }
@@ -248,6 +266,13 @@ internal class ArrivalCardView(
     }
 
     private companion object {
-        val MUTED = Color.rgb(184, 186, 201)
+        val INK = Color.rgb(241, 245, 249)
+        val MUTED = Color.rgb(148, 163, 184)
+        val ACCENT = Color.rgb(246, 202, 151)
+        val ONLINE = Color.rgb(52, 211, 153)
+        val ONLINE_BG = Color.rgb(18, 46, 39)
+        val ONLINE_BORDER = Color.rgb(32, 92, 72)
+        val FRAME_BG = Color.rgb(27, 34, 48)
+        val FRAME_BORDER = Color.rgb(51, 65, 92)
     }
 }

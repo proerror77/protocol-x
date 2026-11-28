@@ -1,0 +1,192 @@
+.agent-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ontology-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ontology-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--dock);
+  font-size: 11px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ontology-chip.live {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.ontology-chip.accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.agent-thread {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agent-bubble {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-bubble.user {
+  background: var(--surface-raised);
+  border-color: var(--accent-border);
+  color: var(--ink);
+  margin-left: 22px;
+}
+
+.agent-bubble.assistant {
+  background: var(--dock);
+  color: var(--ink-secondary);
+  margin-right: 12px;
+}
+
+.agent-bubble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.agent-bubble.user .agent-bubble-head {
+  color: var(--muted);
+}
+
+.agent-plan-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 7px;
+}
+
+.agent-plan-step {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  display: grid;
+  gap: 5px;
+}
+
+.agent-plan-step.done {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+
+.agent-plan-step-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.agent-plan-step-reason {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.agent-plan-step-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.agent-plan-step-foot code {
+  font-size: 10px;
+  color: var(--subtle);
+}
+
+.agent-plan-all {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.agent-quick-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 8px 14px 0;
+  border-top: 1px solid var(--line);
+  background: var(--dock);
+}
+
+.agent-quick-btn {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  border-radius: var(--radius-pill);
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.agent-quick-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.agent-composer {
+  padding: 10px 14px 12px;
+  background: var(--dock);
+  display: grid;
+  gap: 8px;
+}
+
+.agent-composer textarea {
+  width: 100%;
+  resize: none;
+  min-height: 54px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.agent-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-composer-foot small {
+  font-size: 11px;
+  color: var(--subtle);
+}
