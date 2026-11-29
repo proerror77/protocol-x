@@ -138,11 +138,13 @@ const allocationItemsSchema = {
   items: {
     type: 'object',
     properties: {
-      resourceId: { type: 'string', minLength: 1 },
-      startAt: { type: 'string', format: 'date-time' },
-      endAt: { type: 'string', format: 'date-time' },
+      allocation: { type: 'string', minLength: 1, maxLength: 1000 },
+      resource: objectRefJsonSchema,
+      start: { type: 'string', format: 'date-time' },
+      end: { type: 'string', format: 'date-time' },
     },
-    required: ['resourceId', 'startAt', 'endAt'],
+    required: ['allocation', 'resource', 'start', 'end'],
+    additionalProperties: false,
   },
   minItems: 1,
 };
@@ -248,7 +250,7 @@ function makeScenarioReviewAction(apiName, description, fields, requiredFields, 
 
 export const tocOntologyDocument = {
   id: 'TocOperations',
-  version: '3.0.0',
+  version: '3.0.2',
 
   // ===========================================================================
   // R5 — Shared Properties & Value Types

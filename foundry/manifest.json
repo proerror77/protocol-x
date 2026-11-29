@@ -2,7 +2,7 @@
   "format": "ontology-installation-v1",
   "allowReviewedDefinitions": true,
   "definition": "toc-ontology.package.json",
-  "definitionDigest": "fe7ab5bbe4a9b5844d5ee3d1bbc422e2a28914c277e545e5e7cdf2dfc3b178c9",
+  "definitionDigest": "10ecae3c309811b4029470e603d756b0fc4b3890a12ae056188adfda285c0564",
   "publicSkills": [
     {
       "id": "toc-dispatch-copilot",

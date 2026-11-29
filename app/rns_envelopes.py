@@ -215,15 +215,50 @@ def _as_uuid4_str(value: str, label="编号") -> str:
 
 
 class EnvelopeProcessor:
-    def __init__(self, store, definitions, field, *, arrival_desk=None, tak_transport=None, voice_archive=None):
+    def __init__(self, store, definitions, field, *, arrival_desk=None, tak_transport=None, voice_archive=None, foundry_bridge=None):
         self.store = store
         self.definitions = definitions
         self.field = field
         self.arrival_desk = arrival_desk
         self.tak_transport = tak_transport
         self.voice_archive = voice_archive
+        self.foundry_bridge = foundry_bridge
+        self._app = None
         with store.connect(write=True) as conn:
             install_rns_envelope_schema(conn)
+
+    def _get_foundry_bridge(self):
+        if self.foundry_bridge is not None:
+            return self.foundry_bridge
+        if self._app is not None:
+            return getattr(self._app.state, "foundry_bridge", None)
+        return None
+
+    def _mirror_to_foundry(self, envelope: EnvelopeV1, originator: dict, result: dict) -> None:
+        bridge = self._get_foundry_bridge()
+        if bridge is None:
+            return
+        try:
+            if envelope.kind == "location":
+                bridge.mirror_rns_location(envelope, originator)
+            elif envelope.kind == "message":
+                msg = result.get("message") if isinstance(result, dict) else None
+                if isinstance(msg, dict):
+                    body_text = msg.get("text") or msg.get("body") or ""
+                    subject_ref = msg.get("subject_ref") if isinstance(msg.get("subject_ref"), dict) else {}
+                    transfer_id = subject_ref.get("id") if subject_ref.get("object_type") == "TransferLeg" else None
+                    bridge.mirror_channel_message(
+                        envelope.event_id,
+                        str(msg.get("id") or envelope.envelope_id),
+                        channel=str(envelope.channel_id or msg.get("channel_id") or "dispatch"),
+                        sender_actor=str(originator.get("actor") or envelope.actor),
+                        body_text=str(body_text),
+                        sent_at=str(msg.get("created_at") or envelope.created_at),
+                        subject_transfer_leg_id=str(transfer_id) if transfer_id else None,
+                        source_system="rns_mesh",
+                    )
+        except Exception:
+            pass
 
     def _resolve_originator(self, conn, envelope: EnvelopeV1, caller_user: dict, *, allow_gateway_relay: bool):
         is_direct_self = "device" in caller_user and caller_user["actor"] == envelope.actor
@@ -330,7 +365,9 @@ class EnvelopeProcessor:
                             stamp(),
                         ),
                     )
-                    return record
+                    committed_record = record
+                else:
+                    committed_record = None
             else:
                 result = self._apply_in_txn(conn, definition, envelope, originator)
                 record = {
@@ -359,6 +396,10 @@ class EnvelopeProcessor:
                     ),
                 )
                 return record
+
+        if envelope.kind in ("location", "message") and committed_record is not None:
+            self._mirror_to_foundry(envelope, originator, result)
+            return committed_record
 
         if envelope.kind in ("location", "event", "message"):
             if voice_pending is not None and self.voice_archive is not None:
@@ -404,6 +445,7 @@ class EnvelopeProcessor:
                         stamp(),
                     ),
                 )
+            self._mirror_to_foundry(envelope, originator, result)
             return record
 
         # Arrival stage branch (uses ArrivalDesk.confirm's own transaction + receipt idempotency).
@@ -1114,6 +1156,8 @@ class EnvelopeProcessor:
 
 
 def register_rns_envelopes(app, identity, processor: EnvelopeProcessor):
+    processor._app = app
+
     @app.post("/api/rns/v1/envelopes")
     def submit_envelope(body: EnvelopeV1, response: Response, user=Depends(identity)):
         response.headers["Cache-Control"] = "private, no-store"

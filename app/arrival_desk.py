@@ -246,6 +246,11 @@ class ArrivalDesk:
             deadline = datetime.fromisoformat(risk["deadline"])
             history(conn, event_id, task_id, "hotel_late", "Automate",
                     f"最晚入住 {deadline:%m-%d %H:%M} HKT", observation["source_time"])
+        if self.foundry_bridge is not None:
+            try:
+                self.foundry_bridge.mirror_flight_observation(event_id, link["day"], link["flight"], observation)
+            except Exception:
+                pass
 
     def notices(self, user, after):
         if not self.field.enabled or "device" not in user or user["role"] != "staff":
@@ -434,6 +439,15 @@ class ArrivalDesk:
             if body.hotel.confirmed != previously_confirmed:
                 history(conn, event_id, task_id, "hotel_confirmed" if body.hotel.confirmed else "hotel_pending",
                         user["actor"], "")
+        if self.foundry_bridge is not None:
+            self.foundry_bridge.mirror_arrival_plan_save(
+                event_id,
+                task_id,
+                body,
+                is_new=(old is None),
+                previously_confirmed=previously_confirmed,
+                user=user,
+            )
         return {"id": task_id, "version": version}
 
     def confirm(self, event_id, task_id, body, user):

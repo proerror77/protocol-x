@@ -21,7 +21,7 @@ async function main() {
   assert.equal(manifest.format, 'ontology-installation-v1');
   assert.equal(pkg.format, 'eigos-ontology-package-v1');
   assert.equal(pkg.ontology, 'TocOperations');
-  assert.equal(pkg.version, '3.0.0');
+  assert.equal(pkg.version, '3.0.2');
   assert.equal(manifest.definitionDigest, pkg.digest);
   assert.equal(
     createHash('sha256').update(implBytes).digest('hex'),
@@ -73,8 +73,23 @@ async function main() {
   const actionNames = new Set(doc.actionTypes.map((a) => a.apiName));
   assert.ok(!actionNames.has('ConfirmHotelReservation'), 'ConfirmHotelReservation must be removed in v3.0.0');
   assert.ok(actionNames.has('ConfirmCheckIn'), 'ConfirmCheckIn must exist in v3.0.0');
-  assert.ok(actionNames.has('ReplaceVehicle'), 'ReplaceVehicle must exist in v3.0.0');
-  assert.ok(actionNames.has('ReassignDriver'), 'ReassignDriver must exist in v3.0.0');
+  assert.ok(actionNames.has('ReplaceVehicle'), 'ReplaceVehicle must exist in v3.0.1');
+  assert.ok(actionNames.has('ReassignDriver'), 'ReassignDriver must exist in v3.0.1');
+
+  // Verify reservation allocation schema matches @mdn-foundry/engine v0.3.0 resource-reservations.js (forAction)
+  for (const resAction of ['AssignVehicle', 'ReplaceVehicle', 'BookSessionRoom', 'RebookSessionRoom']) {
+    const act = doc.actionTypes.find((a) => a.apiName === resAction);
+    assert.deepEqual(
+      act?.parameters?.properties?.allocations?.items?.required,
+      ['allocation', 'resource', 'start', 'end'],
+      `${resAction}.allocations must match engine v0.3.0 { allocation, resource, start, end }`,
+    );
+    assert.equal(
+      act?.parameters?.properties?.allocations?.items?.properties?.resource?.type,
+      'object',
+      `${resAction}.allocations[].resource must be objectRefSchema ({ type, id })`,
+    );
+  }
 
   const transferObj = doc.objectTypes.find((o) => o.apiName === 'TransferLeg');
   assert.ok(!transferObj.properties.route && !transferObj.properties.playerName, 'TransferLeg must not have route/playerName');
