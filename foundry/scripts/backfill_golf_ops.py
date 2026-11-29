@@ -41,7 +41,7 @@ import os
 import re
 import sys
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -229,7 +229,7 @@ def build_backfill_actions(
       Flight -> TransferLeg/Session -> ArrivalPlan -> Player/ArrivalPassenger ->
       HotelStay -> ChannelMessage -> Observations.
     """
-    rec_ts = recorded_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    rec_ts = recorded_at or DEFAULT_EVENT_START
     actions: list[tuple[str, str, dict[str, Any]]] = []
 
     events = snapshot.get("events", [])
@@ -238,6 +238,9 @@ def build_backfill_actions(
     objects = snapshot.get("objects", [])
     arrival_plans = snapshot.get("arrival_plans", [])
     messages = snapshot.get("messages", [])
+    pickup_flight_links = snapshot.get("pickup_flight_links", [])
+    rns_locations = snapshot.get("rns_locations", [])
+    tak_inbound_events = snapshot.get("tak_inbound_events", [])
     flight_observations = snapshot.get("flight_observations", [])
     tak_observations = snapshot.get("tak_observations", [])
 
@@ -523,11 +526,12 @@ def build_backfill_actions(
                 },
             ))
 
-    # 8. TransferLegs & Sessions
+    # 8. TransferLegs & Sessions (+ existing Vehicle assignments)
     registered_transfers: set[str] = set()
     transfer_title_map: dict[str, str] = {}
     transfer_event_map: dict[str, str] = {}
-    for eid, oid, version, data in transfers:
+    base_alloc_dt = datetime.fromisoformat(DEFAULT_EVENT_START.replace("Z", "+00:00"))
+    for idx, (eid, oid, version, data) in enumerate(transfers):
         if oid in registered_transfers:
             continue
         driver = _optional_text(data.get("assigned_driver")) or next(iter(people_by_id), "demo-staff")
@@ -549,6 +553,29 @@ def build_backfill_actions(
         if pickup_at:
             payload["pickupAt"] = pickup_at
         actions.append(("CreateTransferLeg", oid, payload))
+
+        vid = _optional_text(data.get("vehicle_id"))
+        if vid and vid in vehicles_by_id:
+            if pickup_at:
+                start_dt = datetime.fromisoformat(pickup_at.replace("Z", "+00:00"))
+            else:
+                start_dt = base_alloc_dt + timedelta(hours=idx * 3)
+            end_dt = start_dt + timedelta(hours=2)
+            actions.append((
+                "AssignVehicle",
+                f"{oid}:{vid}",
+                {
+                    "transfer": _ref("TransferLeg", oid),
+                    "expectedRevision": 1,
+                    "vehicle": _ref("Vehicle", vid),
+                    "allocations": [{
+                        "allocation": oid,
+                        "resource": _ref("Vehicle", vid),
+                        "start": start_dt.isoformat().replace("+00:00", "Z"),
+                        "end": end_dt.isoformat().replace("+00:00", "Z"),
+                    }],
+                },
+            ))
 
     registered_sessions: set[str] = set()
     for eid, oid, _, data in sessions:
@@ -693,7 +720,112 @@ def build_backfill_actions(
         else:
             actions.append(("PostChannelMessage", msg_id, base_msg))
 
-    # 13. Optional Observations
+    # 13. Live/Historical Observations (pickup_flight_links, rns_locations, tak_inbound_events, plus explicit lists)
+    seen_flight_obs: set[str] = set()
+    for row in pickup_flight_links:
+        eid = _optional_text(row.get("event_id")) or fallback_event
+        if eid not in known_event_set:
+            continue
+        raw_obs = row.get("observation")
+        if not raw_obs:
+            continue
+        obs = json.loads(raw_obs) if isinstance(raw_obs, str) else raw_obs
+        if not isinstance(obs, dict):
+            continue
+        flight_no = _normalize_flight_number(row.get("flight"))
+        service_date = _normalize_local_date(row.get("day"))
+        fid = f"{flight_no}:{service_date}"
+        source_time = _normalize_iso_datetime(obs.get("source_time"), DEFAULT_EVENT_START) or DEFAULT_EVENT_START
+        obs_id = f"flightobs:{flight_no}:{service_date}:{source_time}"
+        if obs_id in seen_flight_obs:
+            continue
+        seen_flight_obs.add(obs_id)
+        if fid not in registered_flights:
+            registered_flights.add(fid)
+            reg_flight: dict[str, Any] = {
+                "id": fid,
+                "flightNumber": flight_no,
+                "serviceDate": service_date,
+                "arrivalAirport": "HKG",
+            }
+            sched_iso = FoundryBridge._hk_clock_to_iso(service_date, obs.get("scheduled"))
+            if sched_iso:
+                reg_flight["scheduledAt"] = sched_iso
+            actions.append(("RegisterFlight", fid, reg_flight))
+        mapped = FoundryBridge.map_flight_observation(
+            eid,
+            {
+                "id": obs_id,
+                "flight_number": flight_no,
+                "service_date": service_date,
+                "flight_id": fid,
+                "status": obs.get("status", "other"),
+                "source_time": source_time,
+                "source_system": "hkia_feed",
+                "source_id": obs_id,
+                "scheduled_at": FoundryBridge._hk_clock_to_iso(service_date, obs.get("scheduled")),
+                "estimated_at": obs.get("estimated_at") or FoundryBridge._hk_clock_to_iso(service_date, obs.get("estimated")),
+                "actual_at": FoundryBridge._hk_clock_to_iso(service_date, obs.get("actual")),
+                "recorded_at": rec_ts,
+            },
+        )
+        actions.append((mapped["action"], obs_id, mapped["parameters"]))
+
+    for row in rns_locations:
+        eid = _optional_text(row.get("event_id")) or fallback_event
+        if eid not in known_event_set:
+            continue
+        env_id = _optional_text(row.get("envelope_id"))
+        if not env_id:
+            continue
+        actor = _optional_text(row.get("actor")) or "unknown"
+        loc_kind = str(row.get("location_kind") or "point_marker")
+        obs_at = _normalize_iso_datetime(row.get("observed_at"), DEFAULT_EVENT_START) or DEFAULT_EVENT_START
+        obs_dict: dict[str, Any] = {
+            "id": f"takobs:{env_id}",
+            "cot_uid": f"rns-{actor}",
+            "cot_type": "a-f-G-U-C" if loc_kind == "peer_pli" else "b-m-p-s-m",
+            "category": "position" if loc_kind == "peer_pli" else "marker",
+            "callsign": _optional_text(row.get("title")) or actor,
+            "lat": float(row["latitude"]),
+            "lon": float(row["longitude"]),
+            "observed_at": obs_at,
+            "received_at": rec_ts,
+            "source_system": "rns_mesh",
+            "source_id": env_id,
+        }
+        if loc_kind == "peer_pli" and actor in people_by_id:
+            obs_dict["person_id"] = actor
+        mapped = FoundryBridge.map_tak_observation(eid, obs_dict)
+        actions.append((mapped["action"], mapped["parameters"]["id"], mapped["parameters"]))
+
+    for row in tak_inbound_events:
+        eid = _optional_text(row.get("event_id")) or fallback_event
+        if eid not in known_event_set:
+            continue
+        cot_uid = _optional_text(row.get("cot_uid") or row.get("uid"))
+        if not cot_uid:
+            continue
+        obs_at = _normalize_iso_datetime(row.get("observed_at") or row.get("received_at"), DEFAULT_EVENT_START) or DEFAULT_EVENT_START
+        obs_id = f"takobs:{cot_uid}:{obs_at}"
+        mapped = FoundryBridge.map_tak_observation(
+            eid,
+            {
+                "id": obs_id,
+                "cot_uid": cot_uid,
+                "cot_type": _non_empty(row.get("cot_type"), "a-f-G-U-C"),
+                "category": str(row.get("category") or "position"),
+                "callsign": _optional_text(row.get("callsign")),
+                "lat": row.get("lat") if row.get("lat") is not None else row.get("latitude"),
+                "lon": row.get("lon") if row.get("lon") is not None else row.get("longitude"),
+                "observed_at": obs_at,
+                "received_at": rec_ts,
+                "source_system": "opentakserver",
+                "source_id": obs_id,
+            },
+        )
+        actions.append((mapped["action"], obs_id, mapped["parameters"]))
+
     for obs in flight_observations:
         eid = _optional_text(obs.get("event_id")) or fallback_event
         if eid not in known_event_set:
@@ -751,6 +883,27 @@ def fetch_golf_ops_snapshot(database_url: str) -> dict[str, list[dict[str, Any]]
             cur.execute("SELECT id, event_id, data FROM messages ORDER BY record_seq ASC")
             snapshot["messages"] = list(cur.fetchall())
 
+            for table_key, sql in (
+                (
+                    "pickup_flight_links",
+                    "SELECT event_id, day, flight, last_source, observation FROM pickup_flight_links WHERE observation IS NOT NULL ORDER BY day, flight",
+                ),
+                (
+                    "rns_locations",
+                    "SELECT event_id, envelope_id, actor, location_kind, title, latitude, longitude, observed_at FROM rns_locations ORDER BY observed_at ASC",
+                ),
+                (
+                    "tak_inbound_events",
+                    "SELECT * FROM tak_inbound_events ORDER BY 1 ASC",
+                ),
+            ):
+                try:
+                    cur.execute(sql)
+                    snapshot[table_key] = list(cur.fetchall())
+                except Exception:
+                    conn.rollback()
+                    snapshot[table_key] = []
+
     return snapshot
 
 
@@ -775,15 +928,31 @@ def run_backfill(
             succeeded_by_action[action_name] += 1
             continue
 
+        effective_input = dict(payload_input)
+        if action_name == "AssignVehicle":
+            transfer_id = effective_input["transfer"]["id"]
+            live = bridge._resolve_live_object("TransferLeg", transfer_id)
+            if live is not None:
+                if bridge._extract_prop(live, "vehicleId"):
+                    counts["already_assigned"] += 1
+                    succeeded_by_action[action_name] += 1
+                    continue
+                live_rev = bridge._extract_revision(live)
+                if live_rev is not None:
+                    effective_input["expectedRevision"] = live_rev
+
         result = bridge.apply_action(
             action_name,
-            payload_input,
+            effective_input,
             idempotency_key=req_id,
             user={"actor": "backfill-script", "role": "dispatcher"},
         )
         detail_text = str(result.get("detail") or result.get("error") or "")
+        detail_lower = detail_text.lower()
         is_duplicate_conflict = result.get("status") == 409 and (
-            "already exists" in detail_text.lower() or "duplicate" in detail_text.lower()
+            "already exists" in detail_lower
+            or "duplicate" in detail_lower
+            or "request id already used" in detail_lower
         )
         if result.get("mirrored"):
             counts["succeeded"] += 1

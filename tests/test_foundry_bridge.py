@@ -82,7 +82,10 @@ def test_task_action_mapping_golf_and_conference():
     assert mapped_assign["parameters"]["vehicle"] == {"type": "Vehicle", "id": "car-03"}
     assert "previousVehicle" not in mapped_assign["parameters"]
     assert len(mapped_assign["parameters"]["allocations"]) == 1
-    assert mapped_assign["parameters"]["allocations"][0]["resourceId"] == "car-03"
+    assert mapped_assign["parameters"]["allocations"][0]["allocation"] == "transfer-001"
+    assert mapped_assign["parameters"]["allocations"][0]["resource"] == {"type": "Vehicle", "id": "car-03"}
+    assert "start" in mapped_assign["parameters"]["allocations"][0]
+    assert "end" in mapped_assign["parameters"]["allocations"][0]
 
     mapped_replace = FoundryBridge.map_task_action("golf-demo", golf_replace, current_resource_id="car-02")
     assert mapped_replace["action"] == "ReplaceVehicle"
@@ -229,9 +232,10 @@ def test_shadow_mode_mirrors_action_without_breaking_local_commit(tmp_path, monk
         },
     )
     assert res.status_code == 200
-    assert len(calls) == 1
-    assert calls[0][0] == "http://127.0.0.1:18787/ontology/actions"
-    assert calls[0][1] == {
+    action_calls = [c for c in calls if c[0].endswith("/ontology/actions")]
+    assert len(action_calls) == 1
+    assert action_calls[0][0] == "http://127.0.0.1:18787/ontology/actions"
+    assert action_calls[0][1] == {
         "ontology": "TocOperations",
         "action": "AcceptTransfer",
         "input": {"transfer": {"type": "TransferLeg", "id": "transfer-001"}, "expectedRevision": 1},
@@ -482,8 +486,20 @@ def test_backfill_golf_ops_ordering_and_deterministic_idempotency():
     sent = []
 
     def fake_caller(url, payload, headers, timeout_s):
+        if url.endswith("/ontology/query"):
+            return 200, {"objects": [{"id": "leg-01", "revision": 1, "properties": {"vehicleId": None}}]}
         sent.append(payload)
         return 200, {"ok": True}
+
+    snapshot["pickup_flight_links"] = [
+        {
+            "event_id": "golf-hkg-arrivals-demo",
+            "day": "2026-11-22",
+            "flight": "CX841",
+            "last_source": 1795340731,
+            "observation": '{"actual":"17:44","delay_minutes":0,"estimated":null,"scheduled":"14:05","source_time":"2026-11-22T17:45:31+08:00","status":"at_gate"}',
+        },
+    ]
 
     bridge = FoundryBridge(
         FoundryBridgeSettings(gateway_url="http://127.0.0.1:8787", mode="shadow", token="t"),
@@ -494,6 +510,9 @@ def test_backfill_golf_ops_ordering_and_deterministic_idempotency():
     assert summary["counts"]["succeeded"] == summary["total"]
 
     action_order = [p["action"] for p in sent]
+    assert "AssignVehicle" in action_order
+    assert "RecordFlightObservation" in action_order
+    assert action_order.index("CreateTransferLeg") < action_order.index("AssignVehicle")
     assert action_order.index("RegisterSite") < action_order.index("CreateEvent")
     assert action_order.index("CreateEvent") < action_order.index("RegisterPerson")
     assert action_order.index("RegisterPerson") < action_order.index("AssignEventMember")
@@ -555,3 +574,131 @@ def test_backfill_golf_ops_ordering_and_deterministic_idempotency():
     }
     with pytest.raises(GlobalEntityConflictError):
         build_backfill_actions(conflict_snapshot)
+
+
+def test_primary_mode_revision_alignment_and_vehicle_auto_selection():
+    import pytest
+    from fastapi import HTTPException
+
+    action_calls = []
+    live_objects = {
+        ("TransferLeg", "leg-unassigned"): {"id": "leg-unassigned", "revision": 2, "properties": {"dispatchState": "assigned", "vehicleId": None}},
+        ("TransferLeg", "leg-assigned"): {"id": "leg-assigned", "revision": 7, "properties": {"dispatchState": "acknowledged", "vehicleId": "car-02"}},
+        ("ArrivalPlan", "plan-1"): {"id": "plan-1", "revision": 4, "properties": {"receptionStage": "hotelHandoff"}},
+    }
+
+    def fake_caller(url, payload, headers, timeout_s):
+        if url.endswith("/ontology/query"):
+            q = payload["query"]
+            obj = live_objects.get((q["type"], q["where"]["id"]))
+            return 200, {"objects": [obj] if obj else []}
+        action_calls.append(payload)
+        if payload["action"] == "ConfirmCheckIn":
+            return 409, {"error": "HotelStay must be confirmed before check-in"}
+        return 200, {"ok": True}
+
+    bridge = FoundryBridge(
+        FoundryBridgeSettings(gateway_url="http://127.0.0.1:8787", mode="primary", token="t"),
+        http_caller=fake_caller,
+    )
+
+    # 1. Historical golf_ops version=5 is aligned to live Foundry revision=2; unset vehicleId -> AssignVehicle
+    replace_unassigned = ActionInput(
+        action_type="replace_resource",
+        target_ref=ObjectRef(ontology_id="golf.v1", object_type="TransferLeg", id="leg-unassigned"),
+        expected_version=5,
+        idempotency_key=str(uuid.uuid4()),
+        parameters=ActionParameters(replacement_ref=ObjectRef(ontology_id="golf.v1", object_type="Vehicle", id="car-03")),
+    )
+    bridge.forward_task_action("golf-demo", replace_unassigned, {"actor": "ops", "role": "dispatcher"})
+    assert action_calls[-1]["action"] == "AssignVehicle"
+    assert action_calls[-1]["input"]["expectedRevision"] == 2
+    assert "previousVehicle" not in action_calls[-1]["input"]
+
+    # 2. Existing vehicleId="car-02" -> ReplaceVehicle with previousVehicle and live revision=7
+    replace_assigned = ActionInput(
+        action_type="replace_resource",
+        target_ref=ObjectRef(ontology_id="golf.v1", object_type="TransferLeg", id="leg-assigned"),
+        expected_version=1,
+        idempotency_key=str(uuid.uuid4()),
+        parameters=ActionParameters(replacement_ref=ObjectRef(ontology_id="golf.v1", object_type="Vehicle", id="car-05")),
+    )
+    bridge.forward_task_action("golf-demo", replace_assigned, {"actor": "ops", "role": "dispatcher"})
+    assert action_calls[-1]["action"] == "ReplaceVehicle"
+    assert action_calls[-1]["input"]["expectedRevision"] == 7
+    assert action_calls[-1]["input"]["previousVehicle"] == {"type": "Vehicle", "id": "car-02"}
+
+    # 3. Already acknowledged on idempotent retry -> clean no-op without calling /ontology/actions
+    prev_len = len(action_calls)
+    ack_already = ActionInput(
+        action_type="acknowledge",
+        target_ref=ObjectRef(ontology_id="golf.v1", object_type="TransferLeg", id="leg-assigned"),
+        expected_version=1,
+        idempotency_key=str(uuid.uuid4()),
+    )
+    res_noop = bridge.forward_task_action("golf-demo", ack_already, {"actor": "drv", "role": "staff"})
+    assert res_noop["already_in_target_state"] is True
+    assert len(action_calls) == prev_len
+
+    # 4. Genuine ConfirmCheckIn hotel-gate 409 still propagates in primary mode (with live revision=4)
+    checkin = StageInput(expected_version=99, stage="checked_in")
+    with pytest.raises(HTTPException) as exc_info:
+        bridge.forward_arrival_stage("golf-hkg-arrivals-demo", "plan-1", checkin, {"actor": "ops", "role": "dispatcher"})
+    assert exc_info.value.status_code == 409
+    assert action_calls[-1]["action"] == "ConfirmCheckIn"
+    assert action_calls[-1]["input"]["expectedRevision"] == 4
+
+
+def test_live_observation_mirroring_and_health_probe(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake_caller(url, payload, headers, timeout_s):
+        calls.append(payload)
+        if payload["action"] == "RecordPersonTakObservation":
+            return 404, {"error": "Person not found"}
+        return 200, {"ok": True}
+
+    bridge = FoundryBridge(
+        FoundryBridgeSettings(gateway_url="http://127.0.0.1:8787", mode="primary", token="t"),
+        http_caller=fake_caller,
+    )
+
+    # FlightObservation registers Flight + records observation with HK clock -> ISO conversion
+    f_res = bridge.mirror_flight_observation(
+        "golf-hkg-arrivals-demo",
+        "2026-11-28",
+        "CX881",
+        {"status": "delayed", "scheduled": "14:05", "estimated": "15:10", "source_time": "2026-11-28T10:00:00+08:00"},
+    )
+    assert f_res["mirrored"] is True
+    assert [c["action"] for c in calls[:2]] == ["RegisterFlight", "RecordFlightObservation"]
+    assert calls[1]["input"]["scheduledAt"] == "2026-11-28T14:05:00+08:00"
+    assert calls[1]["input"]["sourceSystem"] == "hkia_feed"
+
+    # RNS location falls back from RecordPersonTakObservation (404) -> RecordTakObservation
+    env = SimpleNamespace(
+        envelope_id="env-loc-1",
+        event_id="golf-demo",
+        actor="person-unregistered",
+        created_at="2026-11-28T10:05:00Z",
+        payload={"location_kind": "peer_pli", "latitude": 22.308, "longitude": 113.918, "title": "DRV-1"},
+    )
+    loc_res = bridge.mirror_rns_location(env, {"actor": "person-unregistered", "callsign": "DRV-1"})
+    assert loc_res["mirrored"] is True
+    assert [c["action"] for c in calls[2:4]] == ["RecordPersonTakObservation", "RecordTakObservation"]
+
+    # Health probe via /api/foundry/status?probe=true
+    app, client = _make_client(tmp_path, monkeypatch, foundry_url="http://127.0.0.1:8787", mode="primary", token="t")
+    monkeypatch.setattr(
+        FoundryBridge,
+        "_urllib_get",
+        staticmethod(lambda url, headers, timeout_s: (200, {"status": "ok", "ontologyRelease": "rel-v3", "definitionDigest": "dig-v3"})),
+    )
+    probe_res = client.get("/api/foundry/status?probe=true")
+    assert probe_res.status_code == 200
+    body = probe_res.json()
+    assert body["gateway_ok"] is True
+    assert body["ontology_release"] == "rel-v3"
+    assert body["definition_digest"] == "dig-v3"

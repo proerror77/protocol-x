@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "TocOperations",
-  "version": "3.0.0",
-  "digest": "fe7ab5bbe4a9b5844d5ee3d1bbc422e2a28914c277e545e5e7cdf2dfc3b178c9",
+  "version": "3.0.2",
+  "digest": "10ecae3c309811b4029470e603d756b0fc4b3890a12ae056188adfda285c0564",
   "document": {
     "id": "TocOperations",
-    "version": "3.0.0",
+    "version": "3.0.2",
     "sharedProperties": [
       {
         "apiName": "eventId",
@@ -6436,24 +6436,45 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "resourceId": {
+                  "allocation": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 1000
                   },
-                  "startAt": {
+                  "resource": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "start": {
                     "type": "string",
                     "format": "date-time"
                   },
-                  "endAt": {
+                  "end": {
                     "type": "string",
                     "format": "date-time"
                   }
                 },
                 "required": [
-                  "resourceId",
-                  "startAt",
-                  "endAt"
-                ]
+                  "allocation",
+                  "resource",
+                  "start",
+                  "end"
+                ],
+                "additionalProperties": false
               },
               "minItems": 1
             }
@@ -6662,24 +6683,45 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "resourceId": {
+                  "allocation": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 1000
                   },
-                  "startAt": {
+                  "resource": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "start": {
                     "type": "string",
                     "format": "date-time"
                   },
-                  "endAt": {
+                  "end": {
                     "type": "string",
                     "format": "date-time"
                   }
                 },
                 "required": [
-                  "resourceId",
-                  "startAt",
-                  "endAt"
-                ]
+                  "allocation",
+                  "resource",
+                  "start",
+                  "end"
+                ],
+                "additionalProperties": false
               },
               "minItems": 1
             }
@@ -10815,24 +10857,45 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "resourceId": {
+                  "allocation": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 1000
                   },
-                  "startAt": {
+                  "resource": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "start": {
                     "type": "string",
                     "format": "date-time"
                   },
-                  "endAt": {
+                  "end": {
                     "type": "string",
                     "format": "date-time"
                   }
                 },
                 "required": [
-                  "resourceId",
-                  "startAt",
-                  "endAt"
-                ]
+                  "allocation",
+                  "resource",
+                  "start",
+                  "end"
+                ],
+                "additionalProperties": false
               },
               "minItems": 1
             }
@@ -11000,24 +11063,45 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "resourceId": {
+                  "allocation": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 1000
                   },
-                  "startAt": {
+                  "resource": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "start": {
                     "type": "string",
                     "format": "date-time"
                   },
-                  "endAt": {
+                  "end": {
                     "type": "string",
                     "format": "date-time"
                   }
                 },
                 "required": [
-                  "resourceId",
-                  "startAt",
-                  "endAt"
-                ]
+                  "allocation",
+                  "resource",
+                  "start",
+                  "end"
+                ],
+                "additionalProperties": false
               },
               "minItems": 1
             }

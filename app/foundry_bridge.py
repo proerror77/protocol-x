@@ -10,10 +10,12 @@ When `OPS_FOUNDRY_GATEWAY_URL` is configured:
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -29,6 +31,10 @@ from .channel_feed import bump_feed
 from .models import StrictModel
 
 LOG = logging.getLogger(__name__)
+HK_TZ = timezone(timedelta(hours=8))
+_FLIGHT_NO_RE = re.compile(r"^[A-Z0-9]{2}\d{1,4}[A-Z]?$")
+_HK_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_E164_RE = re.compile(r"^\+[1-9]\d{6,14}$")
 
 STAGE_TO_FOUNDRY = {
     "met": "met",
@@ -151,6 +157,7 @@ class FoundryBridge:
         self._token_lock = threading.Lock()
         self._cached_token: str | None = None
         self._cached_token_expires_at: float = 0.0
+        self._health_cache: tuple[float, dict[str, Any]] | None = None
 
     @property
     def uses_service_auth(self) -> bool:
@@ -192,6 +199,93 @@ class FoundryBridge:
         with self._token_lock:
             self._cached_token = None
             self._cached_token_expires_at = 0.0
+
+    @staticmethod
+    def _urllib_get(
+        url: str,
+        headers: dict[str, str],
+        timeout_s: float,
+    ) -> tuple[int, dict[str, Any]]:
+        req_headers = {"User-Agent": "toc-foundry-bridge/2.0", **headers}
+        req = urllib.request.Request(url, headers=req_headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = resp.read().decode("utf-8")
+                return resp.status, json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as err:
+            raw = err.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw) if raw else {}
+            except ValueError:
+                parsed = {"detail": raw or str(err)}
+            return err.code, parsed
+
+    def probe_health(self, *, timeout_s: float = 2.0, cache_ttl_s: float = 5.0) -> dict[str, Any]:
+        """Probe Foundry Gateway /health with short caching."""
+        now_ts = self._clock()
+        if self._health_cache is not None and (now_ts - self._health_cache[0]) < cache_ttl_s:
+            return dict(self._health_cache[1])
+        url = f"{self.settings.gateway_url}/health"
+        headers: dict[str, str] = {"User-Agent": "toc-foundry-bridge/2.0"}
+        if self.settings.host_header:
+            headers["Host"] = self.settings.host_header
+        try:
+            status, body = self._urllib_get(url, headers, min(timeout_s, self.settings.timeout_s))
+            ok = 200 <= status < 300 and body.get("status") == "ok"
+            result = {
+                "gateway_ok": ok,
+                "ontology_release": body.get("ontologyRelease"),
+                "definition_digest": body.get("definitionDigest"),
+            }
+        except Exception as exc:
+            result = {
+                "gateway_ok": False,
+                "ontology_release": None,
+                "definition_digest": None,
+                "probe_error": str(exc),
+            }
+        self._health_cache = (now_ts, result)
+        return dict(result)
+
+    @staticmethod
+    def _extract_revision(obj: dict[str, Any] | None) -> int | None:
+        if not isinstance(obj, dict):
+            return None
+        rev = obj.get("revision")
+        if isinstance(rev, int) and rev >= 1:
+            return rev
+        return None
+
+    @staticmethod
+    def _extract_prop(obj: dict[str, Any] | None, key: str) -> Any:
+        if not isinstance(obj, dict):
+            return None
+        props = obj.get("properties")
+        if isinstance(props, dict) and key in props:
+            return props.get(key)
+        return obj.get(key)
+
+    def _resolve_live_object(self, object_type: str, object_id: str) -> dict[str, Any] | None:
+        """Best-effort live object lookup via POST /ontology/query to align revision & current state."""
+        payload = {
+            "ontology": self.settings.ontology_id,
+            "query": {
+                "type": object_type,
+                "where": {"id": object_id},
+                "limit": 1,
+            },
+        }
+        try:
+            status, body = self._post_gateway("/ontology/query", payload)
+        except Exception as exc:
+            LOG.debug("Foundry preflight query failed for %s/%s: %s", object_type, object_id, exc)
+            return None
+        if not (200 <= status < 300) or not isinstance(body, dict):
+            return None
+        items = body.get("objects") or body.get("items")
+        if isinstance(items, list) and items and isinstance(items[0], dict):
+            return items[0]
+        return None
 
     @staticmethod
     def _urllib_post(
@@ -245,7 +339,12 @@ class FoundryBridge:
             if action_type == "replace_resource" and params.replacement_ref is not None:
                 start_at, end_at = _default_allocation_window(pickup_at)
                 allocations = [
-                    {"resourceId": params.replacement_ref.id, "startAt": start_at, "endAt": end_at}
+                    {
+                        "allocation": object_id,
+                        "resource": {"type": "Vehicle", "id": params.replacement_ref.id},
+                        "start": start_at,
+                        "end": end_at,
+                    }
                 ]
                 if current_resource_id:
                     return {
@@ -291,7 +390,12 @@ class FoundryBridge:
             if action_type == "replace_resource" and params.replacement_ref is not None:
                 start_at, end_at = _default_allocation_window(pickup_at)
                 allocations = [
-                    {"resourceId": params.replacement_ref.id, "startAt": start_at, "endAt": end_at}
+                    {
+                        "allocation": object_id,
+                        "resource": {"type": "Room", "id": params.replacement_ref.id},
+                        "start": start_at,
+                        "end": end_at,
+                    }
                 ]
                 if current_resource_id:
                     return {
@@ -560,14 +664,46 @@ class FoundryBridge:
         pickup_at: str | None = None,
         current_resource_id: str | None = None,
     ) -> dict[str, Any] | None:
+        ref = body.target_ref
+        object_type = ref.object_type
+        object_id = ref.id
+        action_type = body.action_type
+
+        # Resolve live Foundry object to align revision and current assigned resource/state
+        live = (
+            self._resolve_live_object(object_type, object_id)
+            if object_type in ("TransferLeg", "Session")
+            else None
+        )
+        resolved_resource_id = current_resource_id
+        if live is not None:
+            if action_type == "acknowledge":
+                state_key = "dispatchState" if object_type == "TransferLeg" else "sessionState"
+                if self._extract_prop(live, state_key) == "acknowledged":
+                    return {"mirrored": True, "mode": self.settings.mode, "already_in_target_state": True, "response": {"noop": True}}
+            elif action_type == "decline_response":
+                state_key = "dispatchState" if object_type == "TransferLeg" else "sessionState"
+                if self._extract_prop(live, state_key) == "declined":
+                    return {"mirrored": True, "mode": self.settings.mode, "already_in_target_state": True, "response": {"noop": True}}
+            elif action_type == "replace_resource" and body.parameters.replacement_ref is not None:
+                res_key = "vehicleId" if object_type == "TransferLeg" else "roomId"
+                live_res = self._extract_prop(live, res_key)
+                if resolved_resource_id is None and live_res:
+                    resolved_resource_id = str(live_res)
+                if resolved_resource_id and resolved_resource_id == body.parameters.replacement_ref.id:
+                    return {"mirrored": True, "mode": self.settings.mode, "already_in_target_state": True, "response": {"noop": True}}
+
         mapped = self.map_task_action(
             event_id,
             body,
             pickup_at=pickup_at,
-            current_resource_id=current_resource_id,
+            current_resource_id=resolved_resource_id,
         )
         if mapped is None:
             return None
+        live_rev = self._extract_revision(live)
+        if live_rev is not None and "expectedRevision" in mapped["parameters"]:
+            mapped["parameters"]["expectedRevision"] = live_rev
         return self.apply_action(
             mapped["action"],
             mapped["parameters"],
@@ -585,12 +721,378 @@ class FoundryBridge:
         hotel_stay_id: str | None = None,
     ) -> dict[str, Any]:
         mapped = self.map_arrival_stage(plan_id, body, hotel_stay_id=hotel_stay_id)
+        target_stage = STAGE_TO_FOUNDRY.get(body.stage)
+        live = self._resolve_live_object("ArrivalPlan", plan_id)
+        if live is not None:
+            if target_stage and self._extract_prop(live, "receptionStage") == target_stage:
+                return {"mirrored": True, "mode": self.settings.mode, "already_in_target_state": True, "response": {"noop": True}}
+            live_rev = self._extract_revision(live)
+            if live_rev is not None:
+                mapped["parameters"]["expectedRevision"] = live_rev
         idem = f"arrival-stage:{body.idempotency_key}" if body.idempotency_key else None
         return self.apply_action(
             mapped["action"],
             mapped["parameters"],
             idempotency_key=idem,
             user=user,
+        )
+
+    @staticmethod
+    def _hk_clock_to_iso(day: str, value: str | None) -> str | None:
+        if not value or not day:
+            return None
+        raw = str(value).strip()
+        try:
+            if "T" in raw:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=HK_TZ)
+                return dt.isoformat()
+            if "(" in raw:
+                dt = datetime.strptime(raw, "%H:%M (%d/%m/%Y)").replace(tzinfo=HK_TZ)
+                return dt.isoformat()
+            if _HK_TIME_RE.match(raw[:5]):
+                dt = datetime.strptime(f"{day} {raw[:5]}", "%Y-%m-%d %H:%M").replace(tzinfo=HK_TZ)
+                return dt.isoformat()
+        except ValueError:
+            return None
+        return None
+
+    def _apply_best_effort(
+        self,
+        action_name: str,
+        parameters: dict[str, Any],
+        *,
+        request_id: str,
+        actor: str = "toc-edge-bridge",
+    ) -> dict[str, Any]:
+        """Submit an observation/sync action without ever raising into caller workflows."""
+        payload = {
+            "ontology": self.settings.ontology_id,
+            "action": action_name,
+            "input": parameters,
+            "requestId": self._normalize_request_id(request_id),
+        }
+        headers = {"X-TOC-Actor": actor, "X-TOC-Role": "dispatcher"}
+        try:
+            status, body = self._post_gateway("/ontology/actions", payload, extra_headers=headers)
+        except Exception as exc:
+            LOG.warning("Foundry best-effort %s failed: %s", action_name, exc)
+            return {"mirrored": False, "error": str(exc)}
+        if 200 <= status < 300:
+            return {"mirrored": True, "response": body}
+        detail = body.get("detail") or body.get("message") or body.get("error") or f"HTTP {status}"
+        if status == 409 and ("already exists" in str(detail).lower() or "duplicate" in str(detail).lower()):
+            return {"mirrored": True, "already_exists": True, "detail": detail}
+        LOG.warning("Foundry best-effort %s returned %s: %s", action_name, status, detail)
+        return {"mirrored": False, "status": status, "detail": detail}
+
+    def mirror_flight_observation(
+        self,
+        event_id: str,
+        day: str,
+        flight: str,
+        observation: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Non-blocking ingestion of a live HKIA FlightObservation (auto-registering Flight if needed)."""
+        flight_no = re.sub(r"\s+", "", str(flight or "").upper())
+        if not _FLIGHT_NO_RE.match(flight_no) or not day:
+            return {"mirrored": False, "skipped": "invalid_flight"}
+        flight_id = f"{flight_no}:{day}"
+        source_time = observation.get("source_time") or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        obs_id = f"flightobs:{flight_no}:{day}:{source_time}"
+
+        self._apply_best_effort(
+            "RegisterFlight",
+            {
+                "id": flight_id,
+                "flightNumber": flight_no,
+                "serviceDate": day,
+                "arrivalAirport": "HKG",
+                **(
+                    {"scheduledAt": sched}
+                    if (sched := self._hk_clock_to_iso(day, observation.get("scheduled")))
+                    else {}
+                ),
+            },
+            request_id=f"reg-flight:{flight_id}",
+            actor="hkia-watch",
+        )
+        obs_payload = {
+            "id": obs_id,
+            "flight_number": flight_no,
+            "service_date": day,
+            "flight_id": flight_id,
+            "status": observation.get("status", "other"),
+            "source_time": source_time,
+            "source_system": "hkia_feed",
+            "source_id": obs_id,
+            "scheduled_at": self._hk_clock_to_iso(day, observation.get("scheduled")),
+            "estimated_at": observation.get("estimated_at") or self._hk_clock_to_iso(day, observation.get("estimated")),
+            "actual_at": self._hk_clock_to_iso(day, observation.get("actual")),
+        }
+        mapped = self.map_flight_observation(event_id, obs_payload)
+        return self._apply_best_effort(
+            mapped["action"],
+            mapped["parameters"],
+            request_id=f"flight-obs:{hashlib.sha256(obs_id.encode()).hexdigest()[:32]}",
+            actor="hkia-watch",
+        )
+
+    def mirror_arrival_plan_save(
+        self,
+        event_id: str,
+        task_id: str,
+        body: Any,
+        *,
+        is_new: bool,
+        previously_confirmed: bool,
+        user: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Mirror ArrivalPlan creation and HotelStay confirmation changes to Foundry."""
+        actor = str(user.get("actor", "dispatcher"))
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        stay_id = f"hotelstay:{task_id}"
+        prov = {
+            "sourceSystem": "golf_ops",
+            "sourceId": task_id,
+            "sourceVersion": f"v{getattr(body, 'expected_version', 0) + 1}",
+            "occurredAt": now_iso,
+            "recordedAt": now_iso,
+            "confirmationState": "confirmed",
+        }
+        results: list[dict[str, Any]] = []
+
+        if is_new:
+            flight_no = re.sub(r"\s+", "", str(body.flight).upper())
+            day = body.flight_date.isoformat() if hasattr(body.flight_date, "isoformat") else str(body.flight_date)
+            flight_id = f"{flight_no}:{day}"
+            mp_label = str(body.meeting_point).strip() or "HKIA Arrivals"
+            mp_id = f"site-mp-{hashlib.sha256(mp_label.lower().encode()).hexdigest()[:10]}"
+            hotel_name = str(body.hotel.name).strip()
+            hotel_site_id = f"site-hotel-{hashlib.sha256(hotel_name.lower().encode()).hexdigest()[:10]}"
+
+            results.append(self._apply_best_effort(
+                "RegisterSite",
+                {"id": mp_id, "name": mp_label, "kind": "meeting_point", "latitude": 22.3080, "longitude": 113.9185},
+                request_id=f"site:{mp_id}",
+                actor=actor,
+            ))
+            results.append(self._apply_best_effort(
+                "RegisterSite",
+                {
+                    "id": hotel_site_id,
+                    "name": hotel_name,
+                    "kind": "hotel",
+                    "latitude": 22.2855,
+                    "longitude": 114.1577,
+                    **({"address": body.hotel.address} if getattr(body.hotel, "address", None) else {}),
+                },
+                request_id=f"site:{hotel_site_id}",
+                actor=actor,
+            ))
+            results.append(self._apply_best_effort(
+                "RegisterFlight",
+                {"id": flight_id, "flightNumber": flight_no, "serviceDate": day, "arrivalAirport": "HKG"},
+                request_id=f"reg-flight:{flight_id}",
+                actor=actor,
+            ))
+            for person_id in {body.driver, body.greeter}:
+                results.append(self._apply_best_effort(
+                    "RegisterPerson",
+                    {"id": person_id, "name": person_id, **prov, "sourceId": person_id},
+                    request_id=f"reg-person:{person_id}",
+                    actor=actor,
+                ))
+                mem_id = f"{event_id}:{person_id}"
+                results.append(self._apply_best_effort(
+                    "AssignEventMember",
+                    {
+                        "id": mem_id,
+                        "event": {"type": "Event", "id": event_id},
+                        "person": {"type": "Person", "id": person_id},
+                        "role": "staff",
+                        "callsign": person_id.upper(),
+                        "suspended": False,
+                    },
+                    request_id=f"mem:{mem_id}",
+                    actor=actor,
+                ))
+            names = " / ".join(p.name for p in body.players)
+            title = f"接机 · {names}" if body.synthetic else "接机 · 球员接待"
+            leg_input: dict[str, Any] = {
+                "id": task_id,
+                "event": {"type": "Event", "id": event_id},
+                "driverMembership": {"type": "EventMembership", "id": f"{event_id}:{body.driver}"},
+                "driver": {"type": "Person", "id": body.driver},
+                "title": title,
+                "passengers": max(1, len(body.players)),
+                **prov,
+            }
+            if getattr(body, "pickup_at", None):
+                leg_input["pickupAt"] = body.pickup_at.isoformat()
+            results.append(self._apply_best_effort("CreateTransferLeg", leg_input, request_id=f"leg:{task_id}", actor=actor))
+            results.append(self._apply_best_effort(
+                "CreateArrivalPlan",
+                {
+                    "id": task_id,
+                    "event": {"type": "Event", "id": event_id},
+                    "transferLeg": {"type": "TransferLeg", "id": task_id},
+                    "flight": {"type": "Flight", "id": flight_id},
+                    "meetingPoint": {"type": "Site", "id": mp_id},
+                    "greeterMembership": {"type": "EventMembership", "id": f"{event_id}:{body.greeter}"},
+                    "greeter": {"type": "Person", "id": body.greeter},
+                    "title": title,
+                    "transferMinutes": max(5, int(body.hotel.transfer_minutes)),
+                    **prov,
+                },
+                request_id=f"plan:{task_id}",
+                actor=actor,
+            ))
+            for idx, player in enumerate(body.players):
+                raw_pid = str(player.id)
+                pid = raw_pid if raw_pid.startswith("player-") else f"player-{raw_pid}"
+                results.append(self._apply_best_effort(
+                    "RegisterPlayer",
+                    {"id": pid, "fullName": player.name, "vipTier": "standard", **prov, "sourceId": pid},
+                    request_id=f"player:{pid}",
+                    actor=actor,
+                ))
+                pax_id = f"{task_id}:{pid}"
+                results.append(self._apply_best_effort(
+                    "AddArrivalPassenger",
+                    {
+                        "id": pax_id,
+                        "event": {"type": "Event", "id": event_id},
+                        "arrivalPlan": {"type": "ArrivalPlan", "id": task_id},
+                        "player": {"type": "Player", "id": pid},
+                        "partySize": 1,
+                        "bagCount": 1,
+                    },
+                    request_id=f"pax:{pax_id}",
+                    actor=actor,
+                ))
+            check_in = body.hotel.check_in.isoformat() if hasattr(body.hotel.check_in, "isoformat") else str(body.hotel.check_in)
+            stay_input: dict[str, Any] = {
+                "id": stay_id,
+                "event": {"type": "Event", "id": event_id},
+                "arrivalPlan": {"type": "ArrivalPlan", "id": task_id},
+                "hotelSite": {"type": "Site", "id": hotel_site_id},
+                "guestName": names or title,
+                "checkInDate": check_in,
+                "confirmed": bool(body.hotel.confirmed),
+                **prov,
+                "sourceId": stay_id,
+            }
+            latest_ci = getattr(body.hotel, "latest_check_in", None)
+            if latest_ci is not None:
+                ci_str = latest_ci.strftime("%H:%M") if hasattr(latest_ci, "strftime") else str(latest_ci)[:5]
+                if _HK_TIME_RE.match(ci_str):
+                    stay_input["latestCheckIn"] = ci_str
+            results.append(self._apply_best_effort("CreateHotelStay", stay_input, request_id=f"stay:{stay_id}", actor=actor))
+            return {"mirrored": all(r.get("mirrored") for r in results), "actions": len(results)}
+
+        if bool(body.hotel.confirmed) != bool(previously_confirmed):
+            live_stay = self._resolve_live_object("HotelStay", stay_id)
+            rev = self._extract_revision(live_stay) or 1
+            if live_stay is not None and bool(self._extract_prop(live_stay, "confirmed")) == bool(body.hotel.confirmed):
+                return {"mirrored": True, "already_in_target_state": True}
+            action_name = "ConfirmHotelStay" if body.hotel.confirmed else "RevokeHotelConfirmation"
+            idem = f"hotel-confirm:{task_id}:v{getattr(body, 'expected_version', 0) + 1}:{int(bool(body.hotel.confirmed))}"
+            return self.apply_action(
+                action_name,
+                {"hotelStay": {"type": "HotelStay", "id": stay_id}, "expectedRevision": rev},
+                idempotency_key=idem,
+                user=user,
+            )
+        return {"mirrored": True, "noop": True}
+
+    def mirror_rns_location(self, envelope: Any, originator: dict[str, Any]) -> dict[str, Any]:
+        """Non-blocking ingestion of RNS location envelope as a Foundry TakObservation."""
+        p = envelope.payload
+        loc_kind = str(p.get("location_kind", "point_marker"))
+        observed_at = str(p.get("observed_at") or envelope.created_at)
+        actor = str(originator.get("actor", envelope.actor))
+        title = (p.get("title") or originator.get("callsign") or originator.get("name") or actor).strip()[:80]
+        obs_dict: dict[str, Any] = {
+            "id": f"takobs:{envelope.envelope_id}",
+            "cot_uid": str(p.get("cot_uid") or f"rns-{actor}"),
+            "cot_type": str(p.get("cot_type") or ("a-f-G-U-C" if loc_kind == "peer_pli" else "b-m-p-s-m")),
+            "category": "position" if loc_kind == "peer_pli" else "marker",
+            "callsign": title,
+            "lat": float(p["latitude"]),
+            "lon": float(p["longitude"]),
+            "observed_at": observed_at,
+            "source_system": "rns_mesh",
+            "source_id": str(envelope.envelope_id),
+        }
+        if p.get("vehicle_id"):
+            obs_dict["vehicle_id"] = str(p["vehicle_id"])
+        elif loc_kind == "peer_pli" and actor:
+            obs_dict["person_id"] = actor
+        mapped = self.map_tak_observation(envelope.event_id, obs_dict)
+        res = self._apply_best_effort(
+            mapped["action"],
+            mapped["parameters"],
+            request_id=f"rns-loc:{envelope.envelope_id}",
+            actor=actor,
+        )
+        # Fallback to unlinked RecordTakObservation if person/vehicle not yet in Foundry
+        if not res.get("mirrored") and mapped["action"] != "RecordTakObservation" and res.get("status") == 404:
+            obs_dict.pop("person_id", None)
+            obs_dict.pop("vehicle_id", None)
+            fallback = self.map_tak_observation(envelope.event_id, obs_dict)
+            res = self._apply_best_effort(
+                fallback["action"],
+                fallback["parameters"],
+                request_id=f"rns-loc-fb:{envelope.envelope_id}",
+                actor=actor,
+            )
+        return res
+
+    def mirror_channel_message(
+        self,
+        event_id: str,
+        msg_id: str,
+        *,
+        channel: str,
+        sender_actor: str,
+        body_text: str,
+        sent_at: str | None = None,
+        severity: str = "info",
+        subject_transfer_leg_id: str | None = None,
+        source_system: str = "rns_mesh",
+    ) -> dict[str, Any]:
+        """Non-blocking ingestion of a ChannelMessage observation into Foundry."""
+        clean_body = str(body_text or "").strip()[:2000]
+        if not clean_body:
+            return {"mirrored": False, "skipped": "empty_body"}
+        ts = sent_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        fid = msg_id if msg_id.startswith("msg-") else f"msg-{msg_id}"
+        sev = severity if severity in ("info", "warning", "urgent") else "info"
+        params: dict[str, Any] = {
+            "id": fid,
+            "event": {"type": "Event", "id": event_id},
+            "channel": str(channel or "dispatch").strip() or "dispatch",
+            "senderActor": str(sender_actor or "system").strip() or "system",
+            "body": clean_body,
+            "severity": sev,
+            "sentAt": ts,
+            "sourceSystem": source_system,
+            "sourceId": str(msg_id),
+            "occurredAt": ts,
+            "recordedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        if subject_transfer_leg_id:
+            action = "PostTransferChannelMessage"
+            params["subjectTransferLeg"] = {"type": "TransferLeg", "id": str(subject_transfer_leg_id)}
+        else:
+            action = "PostChannelMessage"
+        return self._apply_best_effort(
+            action,
+            params,
+            request_id=f"ch-msg:{fid}",
+            actor=sender_actor,
         )
 
 
@@ -616,7 +1118,7 @@ def register_foundry_bridge(
     rns_gateway=None,
 ):
     @app.get("/api/foundry/status")
-    def foundry_status():
+    def foundry_status(probe: bool = False):
         if bridge is None:
             return {
                 "enabled": False,
@@ -624,13 +1126,16 @@ def register_foundry_bridge(
                 "ontology_id": None,
                 "gateway_configured": False,
             }
-        return {
+        result: dict[str, Any] = {
             "enabled": True,
             "mode": bridge.settings.mode,
             "ontology_id": bridge.settings.ontology_id,
             "gateway_configured": bool(bridge.settings.gateway_url),
             "auth_mode": "service_jwt" if bridge.uses_service_auth else ("static_token" if bridge.settings.token else "none"),
         }
+        if probe:
+            result.update(bridge.probe_health())
+        return result
 
     @app.post("/internal/foundry-effects/channel-feed")
     def effect_channel_feed(body: ChannelFeedEffectInput, request: Request):
