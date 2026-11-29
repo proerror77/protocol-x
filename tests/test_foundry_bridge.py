@@ -9,16 +9,35 @@ from app.main import create_app
 from app.models import ActionInput, ActionParameters, ObjectRef
 
 
-def _make_client(tmp_path, monkeypatch, *, foundry_url=None, mode="shadow", secret=None):
+def _make_client(
+    tmp_path,
+    monkeypatch,
+    *,
+    foundry_url=None,
+    mode="shadow",
+    secret=None,
+    auth_url=None,
+    service_secret=None,
+    token=None,
+):
     monkeypatch.delenv("OPS_FOUNDRY_GATEWAY_URL", raising=False)
     monkeypatch.delenv("OPS_FOUNDRY_MODE", raising=False)
     monkeypatch.delenv("OPS_FOUNDRY_BRIDGE_SECRET", raising=False)
+    monkeypatch.delenv("OPS_FOUNDRY_AUTH_URL", raising=False)
+    monkeypatch.delenv("OPS_FOUNDRY_SERVICE_SECRET", raising=False)
+    monkeypatch.delenv("OPS_FOUNDRY_TOKEN", raising=False)
     if foundry_url:
         monkeypatch.setenv("OPS_FOUNDRY_GATEWAY_URL", foundry_url)
     if mode:
         monkeypatch.setenv("OPS_FOUNDRY_MODE", mode)
     if secret:
         monkeypatch.setenv("OPS_FOUNDRY_BRIDGE_SECRET", secret)
+    if auth_url:
+        monkeypatch.setenv("OPS_FOUNDRY_AUTH_URL", auth_url)
+    if service_secret:
+        monkeypatch.setenv("OPS_FOUNDRY_SERVICE_SECRET", service_secret)
+    if token:
+        monkeypatch.setenv("OPS_FOUNDRY_TOKEN", token)
     app = create_app(tmp_path / "ops.db")
     return app, TestClient(app)
 
@@ -45,7 +64,7 @@ def test_task_action_mapping_golf_and_conference():
     mapped = FoundryBridge.map_task_action("golf-demo", golf_ack)
     assert mapped == {
         "action": "AcceptTransfer",
-        "parameters": {"transfer": "transfer-001", "expectedRevision": 1},
+        "parameters": {"transfer": {"type": "TransferLeg", "id": "transfer-001"}, "expectedRevision": 1},
     }
 
     golf_replace = ActionInput(
@@ -57,11 +76,18 @@ def test_task_action_mapping_golf_and_conference():
             replacement_ref=ObjectRef(ontology_id="golf.v1", object_type="Vehicle", id="car-03")
         ),
     )
-    mapped_replace = FoundryBridge.map_task_action("golf-demo", golf_replace)
-    assert mapped_replace["action"] == "AssignVehicle"
-    assert mapped_replace["parameters"]["vehicle"] == "car-03"
-    assert len(mapped_replace["parameters"]["allocations"]) == 1
-    assert mapped_replace["parameters"]["allocations"][0]["resourceId"] == "car-03"
+    mapped_assign = FoundryBridge.map_task_action("golf-demo", golf_replace)
+    assert mapped_assign["action"] == "AssignVehicle"
+    assert mapped_assign["parameters"]["transfer"] == {"type": "TransferLeg", "id": "transfer-001"}
+    assert mapped_assign["parameters"]["vehicle"] == {"type": "Vehicle", "id": "car-03"}
+    assert "previousVehicle" not in mapped_assign["parameters"]
+    assert len(mapped_assign["parameters"]["allocations"]) == 1
+    assert mapped_assign["parameters"]["allocations"][0]["resourceId"] == "car-03"
+
+    mapped_replace = FoundryBridge.map_task_action("golf-demo", golf_replace, current_resource_id="car-02")
+    assert mapped_replace["action"] == "ReplaceVehicle"
+    assert mapped_replace["parameters"]["previousVehicle"] == {"type": "Vehicle", "id": "car-02"}
+    assert mapped_replace["parameters"]["vehicle"] == {"type": "Vehicle", "id": "car-03"}
 
     conf_ack = ActionInput(
         action_type="acknowledge",
@@ -71,21 +97,50 @@ def test_task_action_mapping_golf_and_conference():
     )
     assert FoundryBridge.map_task_action("conference-demo", conf_ack) == {
         "action": "AcceptSessionStewardship",
-        "parameters": {"session": "session-001", "expectedRevision": 1},
+        "parameters": {"session": {"type": "Session", "id": "session-001"}, "expectedRevision": 1},
     }
+
+    conf_replace = ActionInput(
+        action_type="replace_resource",
+        target_ref=ObjectRef(ontology_id="conference.v1", object_type="Session", id="session-001"),
+        expected_version=2,
+        idempotency_key=str(uuid.uuid4()),
+        parameters=ActionParameters(
+            replacement_ref=ObjectRef(ontology_id="conference.v1", object_type="Room", id="room-b")
+        ),
+    )
+    assert FoundryBridge.map_task_action("conference-demo", conf_replace)["action"] == "BookSessionRoom"
+    rebook = FoundryBridge.map_task_action("conference-demo", conf_replace, current_resource_id="room-a")
+    assert rebook["action"] == "RebookSessionRoom"
+    assert rebook["parameters"]["previousRoom"] == {"type": "Room", "id": "room-a"}
+    assert rebook["parameters"]["room"] == {"type": "Room", "id": "room-b"}
 
 
 def test_arrival_stage_and_observation_mapping():
     stage = StageInput(expected_version=3, stage="hotel_handoff")
     assert FoundryBridge.map_arrival_stage("plan-1", stage) == {
         "action": "AdvanceReceptionStage",
-        "parameters": {"plan": "plan-1", "expectedRevision": 3, "targetStage": "hotelHandoff"},
+        "parameters": {
+            "plan": {"type": "ArrivalPlan", "id": "plan-1"},
+            "expectedRevision": 3,
+            "targetStage": "hotelHandoff",
+        },
+    }
+
+    checkin = StageInput(expected_version=4, stage="checked_in")
+    assert FoundryBridge.map_arrival_stage("plan-1", checkin) == {
+        "action": "ConfirmCheckIn",
+        "parameters": {
+            "plan": {"type": "ArrivalPlan", "id": "plan-1"},
+            "expectedRevision": 4,
+            "hotelStay": {"type": "HotelStay", "id": "hotelstay:plan-1"},
+        },
     }
 
     flight_obs = FoundryBridge.map_flight_observation(
         "golf-hkg-arrivals-demo",
         {
-            "id": "HKG:2026-11-28:CX881",
+            "id": "flightobs:CX881:2026-11-28:2026-11-28T09:00:00Z",
             "flight_number": "CX881",
             "service_date": "2026-11-28",
             "status": "at_gate",
@@ -93,12 +148,18 @@ def test_arrival_stage_and_observation_mapping():
         },
     )
     assert flight_obs["action"] == "RecordFlightObservation"
+    assert flight_obs["parameters"]["event"] == {"type": "Event", "id": "golf-hkg-arrivals-demo"}
+    assert flight_obs["parameters"]["flight"] == {"type": "Flight", "id": "CX881:2026-11-28"}
     assert flight_obs["parameters"]["flightStatus"] == "atGate"
+    assert flight_obs["parameters"]["sourceSystem"] == "hkia_feed"
+    assert flight_obs["parameters"]["sourceId"] == "flightobs:CX881:2026-11-28:2026-11-28T09:00:00Z"
+    assert flight_obs["parameters"]["occurredAt"] == "2026-11-28T09:00:00Z"
+    assert "confirmationState" not in flight_obs["parameters"]
 
     tak_obs = FoundryBridge.map_tak_observation(
         "golf-demo",
         {
-            "id": "takobs-001",
+            "id": "takobs:ANDROID-01:2026-11-28T09:05:00Z",
             "cot_uid": "ANDROID-01",
             "cot_type": "a-f-G-U-C",
             "category": "ops_ptt",
@@ -108,7 +169,36 @@ def test_arrival_stage_and_observation_mapping():
         },
     )
     assert tak_obs["action"] == "RecordTakObservation"
+    assert tak_obs["parameters"]["event"] == {"type": "Event", "id": "golf-demo"}
     assert tak_obs["parameters"]["category"] == "opsPtt"
+    assert tak_obs["parameters"]["sourceSystem"] == "opentakserver"
+    assert tak_obs["parameters"]["occurredAt"] == "2026-11-28T09:05:00Z"
+
+    person_tak = FoundryBridge.map_tak_observation(
+        "golf-demo",
+        {
+            "cot_uid": "ANDROID-01",
+            "cot_type": "a-f-G-U-C",
+            "category": "position",
+            "person_id": "person-001",
+            "observed_at": "2026-11-28T09:05:00Z",
+        },
+    )
+    assert person_tak["action"] == "RecordPersonTakObservation"
+    assert person_tak["parameters"]["person"] == {"type": "Person", "id": "person-001"}
+
+    vehicle_tak = FoundryBridge.map_tak_observation(
+        "golf-demo",
+        {
+            "cot_uid": "CAR-01",
+            "cot_type": "a-f-G-E-V",
+            "category": "position",
+            "vehicle_id": "car-01",
+            "observed_at": "2026-11-28T09:05:00Z",
+        },
+    )
+    assert vehicle_tak["action"] == "RecordVehicleTakObservation"
+    assert vehicle_tak["parameters"]["vehicle"] == {"type": "Vehicle", "id": "car-01"}
 
 
 def test_shadow_mode_mirrors_action_without_breaking_local_commit(tmp_path, monkeypatch):
@@ -127,6 +217,7 @@ def test_shadow_mode_mirrors_action_without_breaking_local_commit(tmp_path, monk
 
     app.state.foundry_bridge = FoundryBridge(app.state.foundry_bridge.settings, http_caller=fake_caller)
 
+    idem_key = str(uuid.uuid4())
     res = client.post(
         "/api/events/golf-demo/actions",
         headers={"X-Demo-Role": "staff"},
@@ -134,13 +225,18 @@ def test_shadow_mode_mirrors_action_without_breaking_local_commit(tmp_path, monk
             "action_type": "acknowledge",
             "target_ref": {"ontology_id": "golf.v1", "object_type": "TransferLeg", "id": "transfer-001"},
             "expected_version": 1,
-            "idempotency_key": str(uuid.uuid4()),
+            "idempotency_key": idem_key,
         },
     )
     assert res.status_code == 200
     assert len(calls) == 1
-    assert calls[0][0].endswith("/api/v1/ontologies/TocOperations/actions/AcceptTransfer/apply")
-    assert calls[0][1]["parameters"] == {"transfer": "transfer-001", "expectedRevision": 1}
+    assert calls[0][0] == "http://127.0.0.1:18787/ontology/actions"
+    assert calls[0][1] == {
+        "ontology": "TocOperations",
+        "action": "AcceptTransfer",
+        "input": {"transfer": {"type": "TransferLeg", "id": "transfer-001"}, "expectedRevision": 1},
+        "requestId": idem_key,
+    }
 
 
 def test_primary_mode_propagates_foundry_409_before_local_commit(tmp_path, monkeypatch):
@@ -213,3 +309,249 @@ def test_foundry_outbox_effect_callbacks_require_secret(tmp_path, monkeypatch):
     )
     assert rns_ok.status_code == 200
     assert rns_ok.json()["vehicle_id"] == "car-03"
+
+
+def test_service_jwt_acquisition_caching_and_401_retry():
+    now = [1000.0]
+    auth_calls = []
+    gateway_calls = []
+    token_seq = [0]
+
+    def fake_caller(url, payload, headers, timeout_s):
+        if url.endswith("/oauth/service-token"):
+            auth_calls.append((url, payload))
+            token_seq[0] += 1
+            return 200, {
+                "access_token": f"jwt-token-{token_seq[0]}",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+            }
+        gateway_calls.append((url, payload, headers))
+        # Simulate first token rejected with 401 on the 3rd gateway call
+        if len(gateway_calls) == 3:
+            return 401, {"error": "Authentication required"}
+        return 200, {"objects": [{"id": "transfer-001"}]}
+
+    settings = FoundryBridgeSettings(
+        gateway_url="http://127.0.0.1:8787",
+        ontology_id="TocOperations",
+        mode="primary",
+        auth_url="http://127.0.0.1:8788/foundry-auth/oauth/service-token",
+        service_secret="super-secret-value",
+        token="fallback-static-token",
+    )
+    bridge = FoundryBridge(settings, http_caller=fake_caller, clock=lambda: now[0])
+
+    # Call 1 acquires token #1
+    res1 = bridge.apply_action("AcceptTransfer", {"transfer": "t1"}, idempotency_key="req-1", user={"actor": "ops", "role": "dispatcher"})
+    assert res1["mirrored"] is True
+    assert len(auth_calls) == 1
+    assert auth_calls[0][1] == {"client_id": "toc-edge-bridge", "client_secret": "super-secret-value"}
+    assert gateway_calls[0][2]["Authorization"] == "Bearer jwt-token-1"
+
+    # Call 2 reuses cached token #1 (no second auth call)
+    now[0] += 600.0
+    res2 = bridge.query_objects("TransferLeg", where={"eventId": "golf-demo"}, limit=25)
+    assert res2 == {"objects": [{"id": "transfer-001"}]}
+    assert len(auth_calls) == 1
+    assert gateway_calls[1][0] == "http://127.0.0.1:8787/ontology/query"
+    assert gateway_calls[1][1] == {
+        "ontology": "TocOperations",
+        "query": {"type": "TransferLeg", "where": {"eventId": "golf-demo"}, "limit": 25},
+    }
+    assert gateway_calls[1][2]["Authorization"] == "Bearer jwt-token-1"
+
+    # Call 3 hits 401 -> invalidates cache -> fetches token #2 -> retries and succeeds
+    res3 = bridge.query_objects("Event")
+    assert res3 == {"objects": [{"id": "transfer-001"}]}
+    assert len(auth_calls) == 2
+    assert gateway_calls[2][2]["Authorization"] == "Bearer jwt-token-1"
+    assert gateway_calls[3][2]["Authorization"] == "Bearer jwt-token-2"
+
+    # Advance past TTL -> fetches token #3
+    now[0] += 3600.0
+    bridge.query_objects("Vehicle", select=["callsign"])
+    assert len(auth_calls) == 3
+    assert gateway_calls[4][1]["query"]["select"] == ["callsign"]
+    assert gateway_calls[4][2]["Authorization"] == "Bearer jwt-token-3"
+
+
+def test_static_token_fallback_when_service_auth_unset(tmp_path, monkeypatch):
+    app, client = _make_client(
+        tmp_path,
+        monkeypatch,
+        foundry_url="http://127.0.0.1:8787",
+        token="static-dev-token",
+    )
+    status = client.get("/api/foundry/status")
+    assert status.status_code == 200
+    assert status.json()["auth_mode"] == "static_token"
+
+    calls = []
+
+    def fake_caller(url, payload, headers, timeout_s):
+        calls.append((url, payload, headers))
+        return 200, {"objects": []}
+
+    bridge = FoundryBridge(app.state.foundry_bridge.settings, http_caller=fake_caller)
+    assert bridge.query_objects("Event") == {"objects": []}
+    assert calls[0][2]["Authorization"] == "Bearer static-dev-token"
+    assert calls[0][2]["User-Agent"] == "toc-foundry-bridge/2.0"
+
+    monkeypatch.setenv("OPS_FOUNDRY_HOST_HEADER", "protocolx.mandonothing.com")
+    host_settings = FoundryBridgeSettings.from_env()
+    assert host_settings is not None
+    assert host_settings.host_header == "protocolx.mandonothing.com"
+    host_bridge = FoundryBridge(host_settings, http_caller=fake_caller)
+    host_bridge.query_objects("Event")
+    assert calls[1][2]["Host"] == "protocolx.mandonothing.com"
+    assert calls[1][2]["User-Agent"] == "toc-foundry-bridge/2.0"
+
+
+def test_backfill_golf_ops_ordering_and_deterministic_idempotency():
+    import pytest
+    from foundry.scripts.backfill_golf_ops import (
+        GlobalEntityConflictError,
+        build_backfill_actions,
+        deterministic_request_id,
+        run_backfill,
+    )
+
+    snapshot = {
+        "events": [
+            {"id": "golf-hkg-arrivals-demo", "title": "香港球员接待", "ontology_id": "golf.v1"},
+            {"id": "conference-demo", "title": "AI Forum", "ontology_id": "conference.v1"},
+        ],
+        "field_people": [
+            {"id": "person-driver-1", "name": "张司机", "callsign": "DRV-1", "role": "staff"},
+        ],
+        "field_event_roster": [
+            {"event_id": "golf-hkg-arrivals-demo", "person_id": "person-driver-1"},
+        ],
+        "objects": [
+            {
+                "event_id": "golf-hkg-arrivals-demo",
+                "ontology_id": "golf.v1",
+                "object_type": "Vehicle",
+                "id": "car-01",
+                "version": 1,
+                "data": '{"callsign":"01号车","seats":6,"readiness":"available"}',
+            },
+            {
+                "event_id": "golf-hkg-arrivals-demo",
+                "ontology_id": "golf.v1",
+                "object_type": "TransferLeg",
+                "id": "leg-01",
+                "version": 1,
+                "data": '{"title":"CX881 接机","route":"HKIA -> Hotel","player_name":"许晴","assigned_driver":"person-driver-1","passengers":2,"vehicle_id":"car-01"}',
+            },
+            {
+                "event_id": "conference-demo",
+                "ontology_id": "conference.v1",
+                "object_type": "Room",
+                "id": "room-a",
+                "version": 1,
+                "data": '{"room_name":"会议室 A","seat_capacity":60,"operational_state":"ready"}',
+            },
+            {
+                "event_id": "conference-demo",
+                "ontology_id": "conference.v1",
+                "object_type": "Session",
+                "id": "session-101",
+                "version": 1,
+                "data": '{"session_name":"AI 协作","brief":"演练","speaker":"王敏","steward":"demo-staff","expected_attendees":40,"room_id":"room-a"}',
+            },
+        ],
+        "arrival_plans": [
+            {
+                "event_id": "golf-hkg-arrivals-demo",
+                "task_id": "leg-01",
+                "version": 1,
+                "data": '{"flight":"CX881","flight_date":"2026-11-23","greeter":"demo-staff","meeting_point":"T1 A","hotel":{"name":"维港酒店","check_in":"2026-11-23","latest_check_in":"11:27:00","confirmed":true,"transfer_minutes":45},"players":[{"id":"p1","name":"许晴"}]}',
+            },
+        ],
+        "messages": [
+            {
+                "id": "ptt-01",
+                "event_id": "golf-hkg-arrivals-demo",
+                "data": '{"author":"person-driver-1","created_at":"2026-11-23T04:07:38+00:00","kind":"vehicle","subject_ref":{"object_type":"TransferLeg","id":"leg-01"},"text":"车辆已就位"}',
+            },
+        ],
+    }
+
+    sent = []
+
+    def fake_caller(url, payload, headers, timeout_s):
+        sent.append(payload)
+        return 200, {"ok": True}
+
+    bridge = FoundryBridge(
+        FoundryBridgeSettings(gateway_url="http://127.0.0.1:8787", mode="shadow", token="t"),
+        http_caller=fake_caller,
+    )
+    summary = run_backfill(bridge, snapshot)
+    assert summary["errors"] == []
+    assert summary["counts"]["succeeded"] == summary["total"]
+
+    action_order = [p["action"] for p in sent]
+    assert action_order.index("RegisterSite") < action_order.index("CreateEvent")
+    assert action_order.index("CreateEvent") < action_order.index("RegisterPerson")
+    assert action_order.index("RegisterPerson") < action_order.index("AssignEventMember")
+    assert action_order.index("AssignEventMember") < action_order.index("RegisterVehicle")
+    assert action_order.index("RegisterVehicle") < action_order.index("AllocateVehicleToEvent")
+    assert action_order.index("AllocateVehicleToEvent") < action_order.index("RegisterFlight")
+    assert action_order.index("RegisterFlight") < action_order.index("CreateTransferLeg")
+    assert action_order.index("CreateTransferLeg") < action_order.index("CreateArrivalPlan")
+    assert action_order.index("CreateArrivalPlan") < action_order.index("RegisterPlayer")
+    assert action_order.index("RegisterPlayer") < action_order.index("AddArrivalPassenger")
+    assert action_order.index("AddArrivalPassenger") < action_order.index("CreateHotelStay")
+    assert action_order.index("CreateHotelStay") < action_order.index("PostTransferChannelMessage")
+
+    # Verify HotelStay ID convention and HkLocalTime normalization ("11:27:00" -> "11:27")
+    stay_call = next(p for p in sent if p["action"] == "CreateHotelStay")
+    assert stay_call["input"]["id"] == "hotelstay:leg-01"
+    assert stay_call["input"]["latestCheckIn"] == "11:27"
+    assert stay_call["input"]["confirmationState"] == "confirmed"
+    assert stay_call["input"]["sourceSystem"] == "golf_ops"
+
+    # Verify ChannelMessage observation omits confirmationState (literal 'unconfirmed' in Action)
+    msg_call = next(p for p in sent if p["action"] == "PostTransferChannelMessage")
+    assert msg_call["input"]["id"] == "msg-ptt-01"
+    assert "confirmationState" not in msg_call["input"]
+
+    # Deterministic requestIds are identical on re-run
+    ev_call = next(p for p in sent if p["action"] == "CreateEvent" and p["input"]["id"] == "golf-hkg-arrivals-demo")
+    assert ev_call["requestId"] == deterministic_request_id("CreateEvent", "golf-hkg-arrivals-demo")
+    assert all(1 <= len(p["requestId"]) <= 128 for p in sent)
+
+    # Synthetic actor used as both driver/greeter/steward gets role='staff' (satisfies all guards)
+    demo_mem = next(
+        p for p in sent
+        if p["action"] == "AssignEventMember" and p["input"]["id"] == "golf-hkg-arrivals-demo:demo-staff"
+    )
+    assert demo_mem["input"]["role"] == "staff"
+
+    # Guard rejection 409 is NOT masked as already_exists
+    def guard_reject_caller(url, payload, headers, timeout_s):
+        if payload["action"] == "CreateArrivalPlan":
+            return 409, {"error": "Greeter must be an active member of this event"}
+        return 200, {"ok": True}
+
+    guard_bridge = FoundryBridge(
+        FoundryBridgeSettings(gateway_url="http://127.0.0.1:8787", mode="shadow", token="t"),
+        http_caller=guard_reject_caller,
+    )
+    guard_summary = run_backfill(guard_bridge, snapshot)
+    assert len(guard_summary["errors"]) == 1
+    assert guard_summary["errors"][0]["action"] == "CreateArrivalPlan"
+
+    # Conflicting global Vehicle across two events raises GlobalEntityConflictError
+    conflict_snapshot = {
+        "events": snapshot["events"],
+        "objects": [
+            {"event_id": "golf-hkg-arrivals-demo", "object_type": "Vehicle", "id": "car-dup", "version": 1, "data": '{"callsign":"A","seats":4,"readiness":"available"}'},
+            {"event_id": "conference-demo", "object_type": "Vehicle", "id": "car-dup", "version": 1, "data": '{"callsign":"B","seats":6,"readiness":"available"}'},
+        ],
+    }
+    with pytest.raises(GlobalEntityConflictError):
+        build_backfill_actions(conflict_snapshot)
