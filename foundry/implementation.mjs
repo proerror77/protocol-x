@@ -1,15 +1,21 @@
 /**
- * Project TOC — MDN Foundry Implementation Bundle (`implementation.mjs`)
+ * Project TOC — MDN Foundry Implementation Bundle (`implementation.mjs`, v3.0.0)
  *
- * Loaded by `@mdn-foundry/engine` via `ontology-installation-v1` manifest
+ * Loaded by `@mdn-foundry/engine` v0.3.0 via `ontology-installation-v1` manifest
  * (`packages/runtime/installation.ts`), verified by SHA-256 digest.
  *
- * Exports `register({ PARequests })` returning:
- * - `handlers`: Pure read-only Function implementations
+ * Exports `register()` returning:
+ * - `handlers`: Pure read-only guard & domain Function implementations
  * - `effects`: Outbox side-effect dispatchers to TOC Edge services (RNS / TAK / ChannelFeed)
  * - `scenarioDecisions`: HITL dispatcher decision validator for Scenario approvals
  * - `agentInstructions`: Hard safety guardrails for Foundry AgentDriver / MCP / A2A
  */
+
+const LEGAL_DISPATCH_TRANSITIONS = new Map([
+  ['assigned', new Set(['acknowledged', 'declined', 'cancelled'])],
+  ['acknowledged', new Set(['completed', 'cancelled'])],
+  ['declined', new Set(['assigned'])],
+]);
 
 const LEGAL_RECEPTION_TRANSITIONS = new Map([
   ['pending', 'met'],
@@ -27,7 +33,6 @@ function addMinutesIso(isoString, minutes) {
 function parseHkCutoff(referenceIso, hhMm) {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhMm);
   if (!match) return null;
-  // Project reference date into Asia/Hong_Kong (UTC+8)
   const ref = new Date(referenceIso);
   const hkMs = ref.getTime() + 8 * 3600_000;
   const hkDate = new Date(hkMs);
@@ -37,10 +42,17 @@ function parseHkCutoff(referenceIso, hhMm) {
   return new Date(`${y}-${m}-${d}T${match[1]}:${match[2]}:00+08:00`);
 }
 
+async function resolveEventId(ref, context) {
+  if (!ref) return null;
+  if (ref.type === 'Event') return ref.id;
+  if (!context?.objects) return null;
+  const obj = await context.objects.read(ref);
+  return obj?.properties?.eventId ?? null;
+}
+
 async function postEdgeBridge(path, payload) {
   const baseUrl = (process.env.TOC_EDGE_BRIDGE_URL || '').trim().replace(/\/+$/, '');
   if (!baseUrl) {
-    // Safe no-op in isolated test/rehearsal mode; Outbox records delivery metadata.
     return { delivered: false, mode: 'dry_run', path };
   }
   const token = (process.env.TOC_EDGE_BRIDGE_TOKEN || '').trim();
@@ -61,6 +73,103 @@ async function postEdgeBridge(path, payload) {
 
 export async function register() {
   const handlers = new Map([
+    [
+      'CanTransitionDispatchState',
+      async (args, context) => {
+        let current = args.current;
+        if (args.subject && context?.objects) {
+          const obj = await context.objects.read(args.subject);
+          current = obj.properties[args.property || 'dispatchState'];
+        }
+        const allowed = LEGAL_DISPATCH_TRANSITIONS.get(current);
+        return Boolean(allowed && allowed.has(args.target));
+      },
+    ],
+    [
+      'CanTransitionReceptionStage',
+      async (args, context) => {
+        let { currentStage, targetStage, hotelConfirmed } = args;
+        if (args.plan && context?.objects) {
+          const plan = await context.objects.read(args.plan);
+          currentStage = plan.properties.receptionStage;
+        }
+        if (args.hotelStay && context?.objects) {
+          const stay = await context.objects.read(args.hotelStay);
+          hotelConfirmed = Boolean(stay.properties.confirmed);
+        }
+        if (LEGAL_RECEPTION_TRANSITIONS.get(currentStage) !== targetStage) return false;
+        if (targetStage === 'checkedIn' && !hotelConfirmed) return false;
+        return true;
+      },
+    ],
+    [
+      'RefersTo',
+      async (args, context) => {
+        let expected = args.expected;
+        const actual = args.actual;
+        if (args.subject && args.property && context?.objects) {
+          const obj = await context.objects.read(args.subject);
+          expected = obj.properties[args.property];
+        }
+        return expected != null && actual != null && expected === actual;
+      },
+    ],
+    [
+      'IsUnset',
+      async (args, context) => {
+        let value = args.value;
+        if (args.subject && args.property && context?.objects) {
+          const obj = await context.objects.read(args.subject);
+          value = obj.properties[args.property];
+        }
+        return value === undefined || value === null || value === '';
+      },
+    ],
+    [
+      'IsAssignableMember',
+      async (args, context) => {
+        let { role, suspended, membershipEventId, eventId } = args;
+        if (args.membership && context?.objects) {
+          const m = await context.objects.read(args.membership);
+          role = m.properties.role;
+          suspended = Boolean(m.properties.suspended);
+          membershipEventId = m.properties.eventId;
+        }
+        if (args.event && context?.objects) {
+          eventId = await resolveEventId(args.event, context);
+        }
+        if (suspended) return false;
+        if (!membershipEventId || !eventId || membershipEventId !== eventId) return false;
+        return Array.isArray(args.allowedRoles) && args.allowedRoles.includes(role);
+      },
+    ],
+    [
+      'SameEventScope',
+      async (args, context) => {
+        let { a, b } = args;
+        if (args.left && context?.objects) {
+          a = await resolveEventId(args.left, context);
+        }
+        if (args.right && context?.objects) {
+          b = await resolveEventId(args.right, context);
+        }
+        return Boolean(a && b && a === b);
+      },
+    ],
+    [
+      'CheckResourceCapacity',
+      async (args, context) => {
+        let { requiredCapacity, resourceCapacity, resourceReadiness } = args;
+        if (args.workItem && args.resource && context?.objects) {
+          const item = await context.objects.read(args.workItem);
+          const resource = await context.objects.read(args.resource);
+          requiredCapacity = item.properties.passengers ?? item.properties.attendees;
+          resourceCapacity = resource.properties.seats ?? resource.properties.capacity;
+          resourceReadiness = resource.properties.readiness;
+        }
+        return resourceReadiness === 'available' && Number(resourceCapacity) >= Number(requiredCapacity);
+      },
+    ],
     [
       'CalculateReceptionWindow',
       async (args) => {
@@ -104,22 +213,6 @@ export async function register() {
         };
       },
     ],
-    [
-      'CheckVehicleCapacity',
-      async (args) => {
-        const { requiredCapacity, resourceCapacity, resourceReadiness } = args;
-        return resourceReadiness === 'available' && Number(resourceCapacity) >= Number(requiredCapacity);
-      },
-    ],
-    [
-      'CanTransitionReceptionStage',
-      async (args) => {
-        const { currentStage, targetStage, hotelConfirmed } = args;
-        if (LEGAL_RECEPTION_TRANSITIONS.get(currentStage) !== targetStage) return false;
-        if (targetStage === 'checkedIn' && !hotelConfirmed) return false;
-        return true;
-      },
-    ],
   ]);
 
   const effects = new Map([
@@ -137,7 +230,6 @@ export async function register() {
     ],
   ]);
 
-  // Installed Scenario decision adapter (`packages/runtime/installation.ts`)
   const scenarioDecisions = {
     parseDecision(raw) {
       if (raw == null) return { strategy: 'approved', note: '' };
@@ -178,9 +270,9 @@ export async function register() {
     effects,
     scenarioDecisions,
     agentInstructions: [
-      'Observation vs Confirmed Facts: FlightObservation and TakObservation are read-only evidence and MUST NEVER automatically confirm physical reception stages (met, boarded, hotelHandoff, checkedIn).',
+      'Observation vs Confirmed Facts: FlightObservation, TakObservation, and ChannelMessage implement Observation (confirmationState=unconfirmed) and MUST NEVER automatically confirm physical reception stages (met, boarded, hotelHandoff, checkedIn).',
       'HITL Boundary: Any resource reassignment or pickup reschedule proposed by AI must be staged inside an OntologyScenario and submitted via SubmitScenarioReviewForMerge for human dispatcher approval.',
-      'Event Isolation: Always scope queries and actions to the active eventId authorized in the caller Principal.',
+      'Least Privilege & Event Isolation: Never query or expose PII objects (Person, Player, HotelStay) from DispatchCopilot; always scope queries and actions to the active eventId.',
     ],
   };
 }

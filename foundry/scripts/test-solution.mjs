@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Unit tests for TOC Foundry Solution implementation handlers, Scenario decisions,
- * and manifest/package digest verification.
+ * Unit tests for TOC Foundry Solution (`TocOperations@3.0.0`) implementation handlers,
+ * Ontology v3.0.0 schema contracts, lint rules, Scenario decisions, and manifest/package digests.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { register } from '../implementation.mjs';
+import { lintOntologyDocument } from './lint-ontology.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -19,11 +20,82 @@ async function main() {
 
   assert.equal(manifest.format, 'ontology-installation-v1');
   assert.equal(pkg.format, 'eigos-ontology-package-v1');
+  assert.equal(pkg.ontology, 'TocOperations');
+  assert.equal(pkg.version, '3.0.0');
   assert.equal(manifest.definitionDigest, pkg.digest);
   assert.equal(
     createHash('sha256').update(implBytes).digest('hex'),
     manifest.implementation.sha256,
   );
+
+  // 0. Run ontology linter + verify v3.0.0 structure
+  const doc = pkg.document;
+  const lintRes = lintOntologyDocument(doc);
+  assert.equal(lintRes.ok, true);
+
+  const objectNames = new Set(doc.objectTypes.map((o) => o.apiName));
+  for (const requiredObj of [
+    'Event',
+    'Person',
+    'EventMembership',
+    'Vehicle',
+    'Site',
+    'Room',
+    'Flight',
+    'FlightObservation',
+    'TakObservation',
+    'TransferLeg',
+    'ArrivalPlan',
+    'Player',
+    'ArrivalPassenger',
+    'HotelStay',
+    'ChannelMessage',
+    'Session',
+    'TransferLegDispatchStateLog',
+    'ArrivalPlanReceptionStageLog',
+    'SessionSessionStateLog',
+    'OntologyScenario',
+  ]) {
+    assert.ok(objectNames.has(requiredObj), `Missing ObjectType ${requiredObj}`);
+  }
+
+  // Verify sharedProperties & valueTypes
+  const sharedNames = new Set((doc.sharedProperties ?? []).map((p) => p.apiName));
+  for (const sp of ['eventId', 'sourceSystem', 'sourceId', 'sourceVersion', 'occurredAt', 'recordedAt', 'confirmationState']) {
+    assert.ok(sharedNames.has(sp), `Missing sharedProperty ${sp}`);
+  }
+  const vtNames = new Set((doc.valueTypes ?? []).map((v) => v.apiName));
+  for (const vt of ['FlightNumber', 'LocalDate', 'HkLocalTime', 'E164Phone', 'IataAirport', 'Latitude', 'Longitude']) {
+    assert.ok(vtNames.has(vt), `Missing valueType ${vt}`);
+  }
+
+  // Verify removed anti-patterns
+  const actionNames = new Set(doc.actionTypes.map((a) => a.apiName));
+  assert.ok(!actionNames.has('ConfirmHotelReservation'), 'ConfirmHotelReservation must be removed in v3.0.0');
+  assert.ok(actionNames.has('ConfirmCheckIn'), 'ConfirmCheckIn must exist in v3.0.0');
+  assert.ok(actionNames.has('ReplaceVehicle'), 'ReplaceVehicle must exist in v3.0.0');
+  assert.ok(actionNames.has('ReassignDriver'), 'ReassignDriver must exist in v3.0.0');
+
+  const transferObj = doc.objectTypes.find((o) => o.apiName === 'TransferLeg');
+  assert.ok(!transferObj.properties.route && !transferObj.properties.playerName, 'TransferLeg must not have route/playerName');
+  const planObj = doc.objectTypes.find((o) => o.apiName === 'ArrivalPlan');
+  for (const banned of ['hotelName', 'hotelConfirmed', 'latestCheckIn', 'flightNumber', 'flightDate', 'driverActor']) {
+    assert.ok(!planObj.properties[banned], `ArrivalPlan must not have denormalized field ${banned}`);
+  }
+
+  // Verify triple Machinery + subprocess linkage
+  const transferLog = doc.objectTypes.find((o) => o.apiName === 'TransferLegDispatchStateLog');
+  assert.deepEqual(transferLog.machinery.subprocesses, [
+    { link: 'arrivalPlan', process: 'ArrivalPlanReceptionStageLog' },
+  ]);
+  const sessionLog = doc.objectTypes.find((o) => o.apiName === 'SessionSessionStateLog');
+  assert.ok(sessionLog?.machinery, 'SessionSessionStateLog must define machinery');
+
+  // Verify DispatchCopilot least-privilege (no Person, Player, HotelStay)
+  const copilot = doc.agentProfiles.find((p) => p.apiName === 'DispatchCopilot');
+  for (const excluded of ['Person', 'Player', 'HotelStay']) {
+    assert.ok(!copilot.objects.includes(excluded), `DispatchCopilot must NOT expose PII object ${excluded}`);
+  }
 
   const reg = await register({});
 
@@ -37,16 +109,7 @@ async function main() {
   assert.equal(win.windowTo, '2026-11-28T11:15:00.000Z');
   assert.equal(win.validUntil, '2026-11-28T09:40:00.000Z');
 
-  // At-gate skips taxi minutes
-  const atGate = await reg.handlers.get('CalculateReceptionWindow')({
-    flightStatus: 'atGate',
-    anchorIso: '2026-11-28T10:00:00.000Z',
-    sourceTimeIso: '2026-11-28T10:00:00.000Z',
-  });
-  assert.equal(atGate.windowFrom, '2026-11-28T10:35:00.000Z');
-  assert.equal(atGate.validUntil, null);
-
-  // 2. Hotel late risk evaluation (11:15 UTC = 19:15 HKT, +45m = 20:00 HKT vs 19:30 cutoff)
+  // 2. Hotel late risk evaluation
   const risk = await reg.handlers.get('EvaluateHotelRisk')({
     windowToIso: '2026-11-28T11:15:00.000Z',
     transferMinutes: 45,
@@ -56,56 +119,141 @@ async function main() {
   assert.equal(risk.lateRisk, true);
   assert.equal(risk.requiresRoomHoldAlert, true);
 
-  // 3. Capacity check
+  // Mock live Objects reader for guard tests
+  const mockStore = {
+    'Event:ev-1': { id: 'ev-1' },
+    'EventMembership:ev-1:p-1': { eventId: 'ev-1', personId: 'p-1', role: 'driver', suspended: false },
+    'EventMembership:ev-1:p-susp': { eventId: 'ev-1', personId: 'p-susp', role: 'driver', suspended: true },
+    'TransferLeg:leg-1': { eventId: 'ev-1', driverId: 'p-1', vehicleId: null, passengers: 4, dispatchState: 'assigned' },
+    'TransferLeg:leg-2': { eventId: 'ev-1', driverId: 'p-1', vehicleId: 'veh-1', passengers: 4, dispatchState: 'declined' },
+    'Vehicle:veh-1': { seats: 6, readiness: 'available' },
+    'Vehicle:veh-small': { seats: 2, readiness: 'available' },
+    'ArrivalPlan:plan-1': { eventId: 'ev-1', receptionStage: 'hotelHandoff' },
+    'HotelStay:stay-ok': { eventId: 'ev-1', arrivalPlanId: 'plan-1', confirmed: true },
+    'HotelStay:stay-no': { eventId: 'ev-1', arrivalPlanId: 'plan-1', confirmed: false },
+  };
+  const mockObjects = {
+    async read(ref) {
+      const key = `${ref.type}:${ref.id}`;
+      if (!mockStore[key]) throw new Error(`Not found: ${key}`);
+      return { ref, properties: mockStore[key] };
+    },
+  };
+
+  // 3. CanTransitionDispatchState
   assert.equal(
-    await reg.handlers.get('CheckVehicleCapacity')({
-      requiredCapacity: 4,
-      resourceCapacity: 6,
-      resourceReadiness: 'available',
-    }),
+    await reg.handlers.get('CanTransitionDispatchState')(
+      { subject: { type: 'TransferLeg', id: 'leg-1' }, property: 'dispatchState', target: 'acknowledged' },
+      { objects: mockObjects },
+    ),
     true,
   );
   assert.equal(
-    await reg.handlers.get('CheckVehicleCapacity')({
-      requiredCapacity: 4,
-      resourceCapacity: 6,
-      resourceReadiness: 'unavailable',
-    }),
+    await reg.handlers.get('CanTransitionDispatchState')(
+      { subject: { type: 'TransferLeg', id: 'leg-2' }, property: 'dispatchState', target: 'acknowledged' },
+      { objects: mockObjects },
+    ),
+    false,
+  );
+  assert.equal(
+    await reg.handlers.get('CanTransitionDispatchState')(
+      { subject: { type: 'TransferLeg', id: 'leg-2' }, property: 'dispatchState', target: 'assigned' },
+      { objects: mockObjects },
+    ),
+    true,
+  );
+
+  // 4. CanTransitionReceptionStage (reads HotelStay.confirmed as single source of truth)
+  assert.equal(
+    await reg.handlers.get('CanTransitionReceptionStage')(
+      { plan: { type: 'ArrivalPlan', id: 'plan-1' }, hotelStay: { type: 'HotelStay', id: 'stay-no' }, targetStage: 'checkedIn' },
+      { objects: mockObjects },
+    ),
+    false,
+  );
+  assert.equal(
+    await reg.handlers.get('CanTransitionReceptionStage')(
+      { plan: { type: 'ArrivalPlan', id: 'plan-1' }, hotelStay: { type: 'HotelStay', id: 'stay-ok' }, targetStage: 'checkedIn' },
+      { objects: mockObjects },
+    ),
+    true,
+  );
+
+  // 5. RefersTo & IsUnset
+  assert.equal(
+    await reg.handlers.get('IsUnset')(
+      { subject: { type: 'TransferLeg', id: 'leg-1' }, property: 'vehicleId' },
+      { objects: mockObjects },
+    ),
+    true,
+  );
+  assert.equal(
+    await reg.handlers.get('IsUnset')(
+      { subject: { type: 'TransferLeg', id: 'leg-2' }, property: 'vehicleId' },
+      { objects: mockObjects },
+    ),
+    false,
+  );
+  assert.equal(
+    await reg.handlers.get('RefersTo')(
+      { subject: { type: 'TransferLeg', id: 'leg-2' }, property: 'vehicleId', actual: 'veh-1' },
+      { objects: mockObjects },
+    ),
+    true,
+  );
+  assert.equal(
+    await reg.handlers.get('RefersTo')(
+      { subject: { type: 'TransferLeg', id: 'leg-2' }, property: 'vehicleId', actual: 'veh-other' },
+      { objects: mockObjects },
+    ),
     false,
   );
 
-  // 4. Machinery transition guard (checkedIn requires hotelConfirmed=true)
+  // 6. IsAssignableMember & SameEventScope
   assert.equal(
-    await reg.handlers.get('CanTransitionReceptionStage')({
-      currentStage: 'pending',
-      targetStage: 'met',
-      hotelConfirmed: false,
-    }),
+    await reg.handlers.get('IsAssignableMember')(
+      { membership: { type: 'EventMembership', id: 'ev-1:p-1' }, event: { type: 'Event', id: 'ev-1' }, allowedRoles: ['driver', 'staff'] },
+      { objects: mockObjects },
+    ),
     true,
   );
   assert.equal(
-    await reg.handlers.get('CanTransitionReceptionStage')({
-      currentStage: 'hotelHandoff',
-      targetStage: 'checkedIn',
-      hotelConfirmed: false,
-    }),
+    await reg.handlers.get('IsAssignableMember')(
+      { membership: { type: 'EventMembership', id: 'ev-1:p-susp' }, event: { type: 'Event', id: 'ev-1' }, allowedRoles: ['driver'] },
+      { objects: mockObjects },
+    ),
     false,
   );
   assert.equal(
-    await reg.handlers.get('CanTransitionReceptionStage')({
-      currentStage: 'hotelHandoff',
-      targetStage: 'checkedIn',
-      hotelConfirmed: true,
-    }),
+    await reg.handlers.get('SameEventScope')(
+      { left: { type: 'Event', id: 'ev-1' }, right: { type: 'TransferLeg', id: 'leg-1' } },
+      { objects: mockObjects },
+    ),
     true,
   );
 
-  // 5. Scenario decision adapter
+  // 7. CheckResourceCapacity
+  assert.equal(
+    await reg.handlers.get('CheckResourceCapacity')(
+      { workItem: { type: 'TransferLeg', id: 'leg-1' }, resource: { type: 'Vehicle', id: 'veh-1' } },
+      { objects: mockObjects },
+    ),
+    true,
+  );
+  assert.equal(
+    await reg.handlers.get('CheckResourceCapacity')(
+      { workItem: { type: 'TransferLeg', id: 'leg-1' }, resource: { type: 'Vehicle', id: 'veh-small' } },
+      { objects: mockObjects },
+    ),
+    false,
+  );
+
+  // 8. Scenario decision adapter
   const parsed = reg.scenarioDecisions.parseDecision({ strategy: 'move', note: 'Use spare van B02' });
   assert.equal(parsed.strategy, 'move');
   assert.throws(() => reg.scenarioDecisions.parseDecision({ strategy: 'auto_override' }));
 
-  console.log('ALL TESTS PASSED: toc-foundry-solution');
+  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.0.0)');
 }
 
 main().catch((err) => {

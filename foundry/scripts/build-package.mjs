@@ -9,6 +9,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tocOntologyDocument } from '../src/ontology.mjs';
+import { lintOntologyDocument } from './lint-ontology.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ONTOLOGY_NAME_RE = /^[A-Za-z][A-Za-z0-9]*$/;
@@ -54,13 +55,58 @@ function validateOntologyDocument(doc) {
   if (functions.size !== doc.functionTypes.length) throw new Error('Duplicate functionType apiName');
   if (actions.size !== doc.actionTypes.length) throw new Error('Duplicate actionType apiName');
 
-  // Check objectTypes, properties, interfaces, machinery
+  const VALID_SENSITIVITIES = new Set(['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED']);
+  const COMPARTMENT_RE = /^[A-Za-z0-9_.:-]+$/;
+
+  function assertClassification(classification, ctx) {
+    if (!classification) return;
+    if (!VALID_SENSITIVITIES.has(classification.sensitivity)) {
+      throw new Error(`Invalid classification.sensitivity "${classification.sensitivity}" at ${ctx}`);
+    }
+    if (!Array.isArray(classification.compartments)) {
+      throw new Error(`classification.compartments must be an array at ${ctx}`);
+    }
+    for (const c of classification.compartments) {
+      if (typeof c !== 'string' || !COMPARTMENT_RE.test(c) || c.length > 80) {
+        throw new Error(`Invalid compartment "${c}" at ${ctx}`);
+      }
+    }
+  }
+
+  // Check links & navigation uniqueness
+  const navSides = new Set();
+  for (const link of doc.linkTypes) {
+    assertName(link.apiName, `linkType.${link.apiName}`);
+    if (!objects.has(link.from.type)) throw new Error(`Unknown link.from.type ${link.from.type}`);
+    if (!objects.has(link.to.type)) throw new Error(`Unknown link.to.type ${link.to.type}`);
+    for (const side of [link.from, link.to]) {
+      const key = `${side.type}.${side.name}`;
+      if (navSides.has(key)) throw new Error(`Ambiguous relationship ${key}`);
+      navSides.add(key);
+    }
+  }
+
+  function resolveNavigation(type, navName) {
+    for (const link of doc.linkTypes) {
+      if (link.from.type === type && link.from.name === navName) {
+        return { link: link.apiName, target: link.to.type, cardinality: link.from.cardinality };
+      }
+      if (link.to.type === type && link.to.name === navName) {
+        return { link: link.apiName, target: link.from.type, cardinality: link.to.cardinality };
+      }
+    }
+    throw new Error(`Unknown relationship ${type}.${navName}`);
+  }
+
+  // Check objectTypes, properties, classification, interfaces, machinery
   for (const obj of doc.objectTypes) {
     assertName(obj.apiName, `objectType.${obj.apiName}`);
+    assertClassification(obj.classification, `objectType.${obj.apiName}`);
     if (!obj.properties[obj.primaryKey]) throw new Error(`Missing primaryKey on ${obj.apiName}`);
     if (!obj.properties[obj.titleProperty]) throw new Error(`Missing titleProperty on ${obj.apiName}`);
-    for (const propName of Object.keys(obj.properties)) {
+    for (const [propName, propDef] of Object.entries(obj.properties)) {
       assertName(propName, `${obj.apiName}.properties.${propName}`);
+      assertClassification(propDef.classification, `${obj.apiName}.properties.${propName}`);
     }
     for (const [ifaceName, mapping] of Object.entries(obj.interfaces)) {
       const iface = interfaces.get(ifaceName);
@@ -91,6 +137,10 @@ function validateOntologyDocument(doc) {
       if (!logClass || !propClass) {
         throw new Error(`Machinery on ${obj.apiName} requires machinery-log and machinery-property typeClasses`);
       }
+      const procNav = resolveNavigation(obj.apiName, 'process');
+      if (procNav.target !== logClass.name || procNav.cardinality !== 'one') {
+        throw new Error(`ProcessLog ${obj.apiName} requires cardinality-one 'process' link to ${logClass.name}`);
+      }
       const targetObj = objects.get(logClass.name);
       const stateEnum = targetObj?.properties[propClass.name]?.schema?.enum;
       if (!Array.isArray(stateEnum)) {
@@ -103,17 +153,18 @@ function validateOntologyDocument(doc) {
       for (const t of obj.machinery.transitions) {
         if (t.action && !actions.has(t.action)) throw new Error(`Unknown machinery action ${t.action}`);
       }
+      for (const sub of obj.machinery.subprocesses ?? []) {
+        const subNav = resolveNavigation(logClass.name, sub.link);
+        const childLog = objects.get(sub.process);
+        const childTarget = childLog?.typeClasses?.find((c) => c.kind === 'machinery-log')?.name;
+        if (!childTarget || childTarget !== subNav.target) {
+          throw new Error(`Machinery subprocess ${sub.process} does not match navigation ${logClass.name}.${sub.link} -> ${subNav.target}`);
+        }
+      }
     }
   }
 
-  // Check links
-  for (const link of doc.linkTypes) {
-    assertName(link.apiName, `linkType.${link.apiName}`);
-    if (!objects.has(link.from.type)) throw new Error(`Unknown link.from.type ${link.from.type}`);
-    if (!objects.has(link.to.type)) throw new Error(`Unknown link.to.type ${link.to.type}`);
-  }
-
-  // Check actions & criteria
+  // Check actions, rules & criteria
   for (const act of doc.actionTypes) {
     assertName(act.apiName, `actionType.${act.apiName}`);
     for (const [param, targetType] of Object.entries(act.objectParameters)) {
@@ -124,6 +175,24 @@ function validateOntologyDocument(doc) {
     for (const crit of act.submissionCriteria) {
       if (!functions.has(crit.function)) {
         throw new Error(`Unknown submissionCriteria function ${crit.function} on ${act.apiName}`);
+      }
+    }
+    for (const rule of act.rules ?? []) {
+      if (rule.op === 'createObject') {
+        const target = objects.get(rule.object.type);
+        if (!target) throw new Error(`Unknown createObject type ${rule.object.type} on ${act.apiName}`);
+        for (const prop of Object.keys(rule.properties)) {
+          if (!target.properties[prop]) {
+            throw new Error(`Action ${act.apiName} writes undeclared property ${rule.object.type}.${prop}`);
+          }
+        }
+      }
+      if (rule.op === 'addLink' || rule.op === 'removeLink') {
+        const link = links.get(rule.link);
+        if (!link) throw new Error(`Unknown link ${rule.link} in ${act.apiName}`);
+        if (rule.from.type !== link.from.type || rule.to.type !== link.to.type) {
+          throw new Error(`Action ${act.apiName} link ${rule.link} endpoints differ from LinkType`);
+        }
       }
     }
   }
@@ -141,6 +210,7 @@ function validateOntologyDocument(doc) {
 
 async function main() {
   validateOntologyDocument(tocOntologyDocument);
+  lintOntologyDocument(tocOntologyDocument);
 
   const definitionDigest = digest(tocOntologyDocument);
   const pkg = {
