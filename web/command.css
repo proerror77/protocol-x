@@ -1,0 +1,86 @@
+/* One map, shared between the desk and expanded view. */
+:root {
+  --bg: #09121b;
+  --dock: #0e1b27;
+  --surface: #132330;
+  --surface-raised: #1a3040;
+  --surface-hover: #203c50;
+  --line: #233c4d;
+  --line-strong: #355365;
+  --accent: #7bdad1;
+  --accent-bright: #aff4e9;
+  --accent-soft: #153b40;
+  --accent-border: #357370;
+  --on-accent: #062128;
+  --radius-lg: 9px;
+}
+.demo-bar { background:#302817; color:#ffcf86; letter-spacing:.06em; }
+.demo-dot { background:#ffcf86; box-shadow:none; }
+body.cockpit-mode .incident-panel:has(.incident-empty) { display:none; }
+body.cockpit-mode .incident-panel { margin:0; max-height:25vh; overflow:auto; flex-shrink:0; }
+body.cockpit-mode .task-stage:has(.task-stage-empty) { display:none; }
+body.cockpit-mode .task-card { padding:13px; }
+body.cockpit-mode .task-card.selected { border-color:var(--accent); box-shadow:inset 3px 0 var(--accent); }
+body.cockpit-mode .panel-header { padding:15px; }
+body.cockpit-mode .task-list { padding-inline:12px; }
+body.cockpit-mode .tactical-toolbar-right > :not(#map-expand,#map-home,#map-airport,#tactical-refresh,#tactical-toggle-layers),
+body.tactical-fullscreen #map-expand, body.tactical-fullscreen .map-inspector { display:none; }
+body.cockpit-mode .tactical-toolbar { padding:10px 12px; gap:8px; }
+body.cockpit-mode .tactical-btn { padding:6px 8px; }
+.tactical-toolbar-right { gap:5px; }
+.tactical-ots-pill { border:0; background:transparent; padding:0; }
+.source-strip, .map-inspector {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px 16px;
+  padding:10px 14px;
+  font-size:12px;
+  background:var(--surface);
+  color:var(--ink-secondary);
+  font-variant-numeric:tabular-nums;
+}
+.source-strip { border-bottom:1px solid var(--line); }
+.source-strip span::before { content:""; display:inline-block; margin-right:6px; width:6px; height:6px; background:#8799ac; border-radius:50%; vertical-align:2px; }
+.source-strip .fresh::before { background:#6ce1fd; }
+.map-inspector { justify-content:space-between; border-top:1px solid var(--line); padding:14px; }
+.map-inspector strong { color:var(--ink); font-size:14px; }
+.map-inspector p { margin:5px 0 0; color:#f4c588; }
+.map-inspector button:enabled { color:var(--accent); border-color:var(--accent-border); }
+.air-symbol span { display:grid; place-items:center; width:24px; height:24px; font:20px/1 sans-serif; color:#91efff; text-shadow:0 1px 3px #00141c,0 0 4px #00141c; }
+.tactical-workspace { grid-template-rows:auto auto minmax(0,1fr); }
+.tactical-canvas-wrap { min-height:0; }
+.tactical-stage { min-height:380px; }
+.tactical-ots-frame { z-index:1001; }
+body.cockpit-mode .tactical-sidebar { position:absolute; right:0; inset-block:0; width:min(300px,90%); z-index:1002; }
+body.cockpit-mode .tactical-stage { grid-template-columns:minmax(0,1fr); }
+body.cockpit-mode .tactical-telemetry { margin-bottom:10px; }
+body.cockpit-mode .topbar .flight-top-button { display:none; }
+@media(min-width:1041px) {
+  .shell .sidebar, .staff-mode .shell .sidebar { width:82px; padding:14px 7px; }
+  .shell .brand { justify-content:center; padding:0; }
+  .brand > span:last-child,.sidebar-caption,.sidebar-bottom { display:none; }
+  .shell .navigation .nav-item { display:flex; flex-direction:column; padding:8px 0; gap:4px; height:auto; font-size:11px; }
+  .shell .nav-item span:last-child { display:block; }
+  .shell .nav-icon { font-size:18px; }
+  body.cockpit-mode .workspace-grid { grid-template-columns:clamp(246px,21vw,330px) minmax(0,1fr) clamp(278px,23vw,366px); }
+}
+@media(max-width:1040px) {
+  .shell { display:block; }
+  .shell .sidebar, .staff-mode .shell .sidebar { position:static; display:block; width:100%; height:auto; padding:6px; }
+  .sidebar .brand,.sidebar-caption,.sidebar-bottom { display:none; }
+  .sidebar .navigation { display:flex; margin-top:0; flex-flow:row nowrap; overflow:auto; }
+  .shell .navigation .nav-item { flex:0 0 auto; width:auto; font-size:12px; padding:7px; white-space:nowrap; }
+  .shell .sidebar .navigation .nav-item span:last-child { display:block; }
+  .topbar { height:auto; flex-wrap:wrap; padding:9px; gap:6px; }
+  .topbar .context-picker, .context-picker select { max-width:100%; min-width:0; }
+  .topbar-actions { flex-wrap:wrap; }
+  body.cockpit-mode .workspace-grid { display:flex; flex-direction:column; }
+  body.cockpit-mode .cockpit-center { order:-1; }
+  body.cockpit-mode .cockpit-center .tactical-stage, .tactical-canvas-wrap { height:46vh; min-height:310px; flex:none; }
+  body.cockpit-mode .main-shell,body.cockpit-mode main { overflow:visible; height:auto; }
+  .tactical-stage { display:block; height:auto; }
+  .source-strip { font-size:11px; gap:6px 10px; }
+  .workspace-footer { flex-wrap:wrap; }
+}
+.tak-pin.outbound { background:#94a3b8; color:#09121b; }

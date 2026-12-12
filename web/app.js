@@ -1,10 +1,10 @@
 import { createFlightBoard, hasHongKongArrivals } from './flights.js?v=reception-1';
 import { createArrivalDesk } from './arrival-desk.js?v=reception-runtime-1';
 import { createPickupDesk } from './pickup.js?v=reception-1';
-import { createTacticalMap } from './tactical-map.js?v=atak-2';
+import { createTacticalMap } from './tactical-map.js?v=situational-1';
 import { createVideoWall } from './video-wall.js?v=vid-2';
 import { createAgentConsole } from './agent-console.js?v=agent-1';
-import { focusTakLocation, mapEnabled, taskLocations, updateLive } from './live.js?v=flights-map-1';
+import { mapEnabled, taskLocations, updateLive } from './live.js?v=flights-map-1';
 
 const $ = (selector) => document.querySelector(selector);
 const state = { bootstrap: null, data: null, eventId: '', role: 'dispatcher', selectedRef: undefined, view: 'overview', rightTab: 'agent', request: 0, busy: false, pendingAction: null, timer: null };
@@ -139,10 +139,8 @@ function setView(view) {
   $('#cockpit-right-tabs').hidden = !isOverview;
   $('#stats-section').hidden = false;
   $('.page-heading').hidden = true;
-  $('#environment-label').textContent = showingVideos ? '多屏即时影像墙 · MediaMTX / HLS / 采集卡'
-    : showingTactical ? '全屏战术地图 · 香港 OpenTAKServer (47.238.64.250)'
-    : showingFlights ? '香港机场到港 · HKT'
-    : state.bootstrap?.mode === 'pilot' ? '香港试点指挥中台 · OpenTAKServer 47.238.64.250' : '指挥调度中台 · 香港 OTS 47.238.64.250';
+  $('#environment-label').textContent = state.bootstrap?.mode === 'pilot'
+    ? '试点环境 · 合成演练业务数据' : '合成演练 · 外部观测仅供参考';
   $('#flight-board').hidden = !showingFlights;
   $('#workspace-grid').hidden = showingFlights || showingArrivals || showingVideos;
   tacticalMap.setVisible(isOverview || showingTactical, { collapseLayers: isOverview });
@@ -160,16 +158,27 @@ function renderStats() { const { summary, receipts, tasks } = state.data; $('#st
 function taskMeta(label, value) { return append(create('span'), create('span', '', `${label} `), create('strong', '', value || '—')); }
 function selectTask(task, uid = null) {
   state.selectedRef = task.ref;
-  $('#subject-select').value = refKey(task.ref);
+  if (!$('#message-text').value.trim()) $('#subject-select').value = refKey(task.ref);
   document.querySelectorAll('.task-card').forEach((card) => {
     card.classList.toggle('selected', card.dataset.ref === refKey(task.ref));
   });
-  if (uid) {
-    if (state.view !== 'overview') setView('overview');
-    focusTakLocation(uid);
-    $('#native-tak-panel').scrollIntoView({ block: 'start' });
-  }
+  if (uid && state.view !== 'overview') setView('overview');
+  tacticalMap.inspect(uid);
 }
+
+$('#map-check').addEventListener('click', () => {
+  const task = taskFor(state.selectedRef);
+  if (!task) return;
+  setRightTab('communication');
+  const input = $('#message-text');
+  if (!input.value.trim()) {
+    $('#subject-select').value = refKey(task.ref);
+    input.value = `请核实「${task.title}」的当前位置、现场状态和核实时间。`;
+  } else {
+    showError('已有未发送的汇报，请先处理草稿。');
+  }
+  input.focus();
+});
 
 document.addEventListener('ops-map-open-task', (event) => {
   const task = state.data?.tasks.find(({ ref }) => refKey(ref) === event.detail);
@@ -221,7 +230,7 @@ function renderTaskCard(task, arrival) {
   card.dataset.ref = refKey(task.ref);
   card.tabIndex = 0;
   card.setAttribute('aria-label', `选择任务：${task.title}`);
-  const locations = state.bootstrap && mapEnabled(state.bootstrap, state.eventId) ? taskLocations(task, state.eventId) : [];
+  const locations = taskLocations(task, state.eventId);
   const select = () => selectTask(task, state.view === 'overview' ? locations[0]?.uid : null);
   card.addEventListener('click', select);
   card.addEventListener('keydown', (event) => {
@@ -325,7 +334,7 @@ function renderIncidents() {
   }
 }
 
-function renderSubjectOptions() { const select = $('#subject-select'); if (document.activeElement === select) return; const remembered = refKey(state.selectedRef); select.replaceChildren(new Option('未关联任务', '')); for (const task of state.data.tasks) select.append(new Option(task.title, refKey(task.ref))); select.value = remembered; }
+function renderSubjectOptions() { const select = $('#subject-select'); if (document.activeElement === select) return; const remembered = $('#message-text').value.trim() ? select.value : refKey(state.selectedRef); select.replaceChildren(new Option('未关联任务', '')); for (const task of state.data.tasks) select.append(new Option(task.title, refKey(task.ref))); select.value = remembered; }
 function renderMessages() {
   const list = $('#message-list');
   list.replaceChildren();
@@ -514,15 +523,16 @@ function openAction(payload, title, proposal) { const task = taskFor(payload.tar
   const changes = isTime ? [['当前接机时间', task?.pickup_at ? pickupTime(task.pickup_at) : '待定'], ['建议接机时间', replacementLabel(proposal)]] : [['当前资源', task?.resource_label || '—'], ['建议资源', replacementLabel(proposal)]];
   rows.splice(1, 0, ...changes, ['建议依据', proposal.reason], ['来源证据', proposal.evidence_quote]);
 } for (const [label, value] of rows) append(details, create('dt', '', label), create('dd', '', value)); $('#dialog-error').hidden = true; $('#dialog-confirm').disabled = false; $('#dialog-confirm').textContent = '确认执行'; $('#action-dialog').showModal(); }
-async function confirmAction() { const pending = state.pendingAction; if (!pending || state.busy) return; if (pending.eventId !== state.eventId || pending.role !== state.role) { closeDialog(); showError('活动或身份已变化，请重新检查行动。'); return; } state.busy = true; $('#dialog-confirm').disabled = true; $('#dialog-confirm').textContent = '正在提交…'; try { const receipt = await api(`/api/events/${encodeURIComponent(pending.eventId)}/actions`, { method: 'POST', body: JSON.stringify(pending.payload) }); closeDialog(); showSuccess(receipt.result?.instruction_id ? '调度已下达。请在执行回执中查看指令记录。' : '任务状态已更新，执行回执已保存。'); await refresh(); } catch (e) { $('#dialog-error').textContent = e.message; $('#dialog-error').hidden = false; $('#dialog-confirm').disabled = false; $('#dialog-confirm').textContent = '重试同一请求'; await refresh({ silent: true }); } finally { state.busy = false; } }
+async function confirmAction() { const pending = state.pendingAction; if (!pending || state.busy) return; if (pending.eventId !== state.eventId || pending.role !== state.role) { closeDialog(); showError('活动或身份已变化，请重新检查行动。'); return; } state.busy = true; $('#dialog-confirm').disabled = true; $('#dialog-confirm').textContent = '正在提交…'; try { const receipt = await api(`/api/events/${encodeURIComponent(pending.eventId)}/actions`, { method: 'POST', body: JSON.stringify(pending.payload) }); closeDialog(); showSuccess(receipt.result?.instruction_id ? '调度指令已记录，现场接收情况待核实。' : '任务状态已更新，执行回执已保存。'); await refresh(); } catch (e) { $('#dialog-error').textContent = e.message; $('#dialog-error').hidden = false; $('#dialog-confirm').disabled = false; $('#dialog-confirm').textContent = '重试同一请求'; await refresh({ silent: true }); } finally { state.busy = false; } }
 $('#message-form').addEventListener('submit', async (e) => { e.preventDefault(); if (state.busy) return; const text = $('#message-text').value.trim(); if (!text) return; const subject = state.data?.tasks.find((t) => refKey(t.ref) === $('#subject-select').value)?.ref || null; const eventId = state.eventId; state.busy = true; $('#send-message').disabled = true; try { await api(`/api/events/${encodeURIComponent(eventId)}/messages`, { method: 'POST', body: JSON.stringify({ text, subject_ref: subject }) }); $('#message-text').value = ''; showSuccess('汇报已保存。业务状态尚未改变，可由指挥员生成建议并确认。'); await refresh(); } catch (error) { showError(error.message); } finally { state.busy = false; $('#send-message').disabled = false; } });
 $('#subject-select').addEventListener('blur', () => { if (state.data) renderSubjectOptions(); });
-$('#subject-select').addEventListener('change', (e) => { state.selectedRef = state.data?.tasks.find((task) => refKey(task.ref) === e.target.value)?.ref || null; renderTasks(); });
+$('#subject-select').addEventListener('change', (e) => { state.selectedRef = state.data?.tasks.find((task) => refKey(task.ref) === e.target.value)?.ref || null; renderTasks(); tacticalMap.inspect(null); });
 $('#fill-sample').addEventListener('click', () => { if (state.data?.tasks.length && !$('#subject-select').value) selectTask(state.data.tasks[0]); $('#message-text').value = '现场汇报：当前资源故障，暂时不可用，请协调备用资源。人员交接尚未完成。'; $('#message-text').focus(); });
 async function switchWorkspace(change) {
   workspaceWatch?.controller.abort();
   workspaceWatch = null;
   closeDialog();
+  tacticalMap.reset();
   change();
   state.data = null;
   state.selectedRef = undefined;

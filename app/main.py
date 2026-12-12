@@ -38,6 +38,7 @@ from .store import Store, dump
 from .database import is_postgres
 from .channel_feed import ChannelWakeups
 from .agent_console import register_agent_console
+from .opensky import OpenSky
 from .tak import TakSettings, register_tak, tak_projection
 from .tak_ptt import register_tak_ptt
 from .voice_archive import VoiceArchive, register_voice_archive
@@ -211,6 +212,15 @@ def create_app(db_path=None):
                 "private_calls_enabled": bool(settings.media and field.enabled),
                 "video_enabled": settings.video_enabled, "voice_archive_enabled": voice_archive is not None,
                 "integrations": integrations(settings, tak, voice_archive)}
+
+    opensky = OpenSky()
+
+    @app.get("/api/events/{event_id}/opensky")
+    def flight_positions(event_id: str, response: Response, user=Depends(identity)):
+        response.headers["Cache-Control"] = "private, no-store"
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        return opensky.read(event_id)
 
     @app.get("/api/events/{event_id}/workspace")
     def workspace(event_id: str, response: Response, user=Depends(identity)):

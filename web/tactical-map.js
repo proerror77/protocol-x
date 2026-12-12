@@ -1,3 +1,5 @@
+import { taskLocations } from './live.js?v=flights-map-1';
+
 const DEFAULT_CENTER = [22.365, 114.08];
 const DEFAULT_ZOOM = 11;
 
@@ -75,13 +77,6 @@ const WEATHER_STATIONS = [
   { id: 'hko-fanling', name: '上水 / 粉岭气象站 (HKO)', lat: 22.5012, lon: 114.1255, role: '球场风速 / 雷雨预警' },
   { id: 'hko-shatin', name: '沙田通道气象站 (HKO)', lat: 22.4025, lon: 114.2100, role: '吐露港沿线能见度' },
   { id: 'hko-hq', name: '香港天文台总部 (HKO)', lat: 22.3019, lon: 114.1742, role: '全港气象基准站' },
-];
-
-const DEMO_UNIT_ANCHORS = [
-  [22.3135, 113.9348],
-  [22.4968, 114.1195],
-  [22.3562, 114.0725],
-  [22.4210, 114.1420],
 ];
 
 function parseKmlToGeoJson(xmlText) {
@@ -244,13 +239,24 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   let pendingLatLng = null;
   let mapState = null;
   let flightEntities = [];
+  let generation = 0;
+  let loading = false;
+  let air = null;
+  let nextAir = 0;
+  let airPending = false;
+  let radarTime = 0;
+  let preferredUid;
+  let signature;
+  const clock = seconds => new Date(seconds * 1000).toLocaleTimeString('zh-CN', { hour12: false });
+  const field = id => root.querySelector('#map-' + id);
   let localPoints = [];
   let visible = false;
 
   const overlayGroups = {
     friendly_pli: { label: '人员 / 车辆 / 友方 PLI', color: '#34d399', visible: true, group: null, count: 0 },
-    flights: { label: '实时航班到港 (HKG)', color: '#38bdf8', visible: true, group: null, count: 0 },
-    weather: { label: '实时气象雷达 + 天文台', color: '#22d3ee', visible: true, group: null, count: WEATHER_STATIONS.length },
+    flights: { label: 'OpenSky · 区域航空器', color: '#38bdf8', visible: true, group: null, count: 0 },
+    weather: { label: '气象雷达 + 站址参考', color: '#22d3ee', visible: true, group: null, count: WEATHER_STATIONS.length },
+    outbound: { label: '出站历史 · 非当前定位', color: '#94a3b8', visible: false, group: null, count: 0 },
     markers: { label: '任务标点 / CoT 点位', color: '#f0be84', visible: true, group: null, count: 0 },
     geochat: { label: 'CoT 通联 / 告警', color: '#f87171', visible: true, group: null, count: 0 },
     zones: { label: '场地与机场参考围栏', color: '#a78bfa', visible: true, group: null, count: BUILTIN_ZONES.features.length },
@@ -276,11 +282,12 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     });
     setBasemap(activeBasemapKey);
     for (const key of Object.keys(overlayGroups)) {
-      overlayGroups[key].group = L.layerGroup().addTo(map);
+      const group = overlayGroups[key];
+      group.group = L.layerGroup();
+      if (group.visible) group.group.addTo(map);
     }
     renderZones();
     renderWeatherStations();
-    loadWeatherRadar();
     map.on('mousemove', (e) => {
       telemetry.textContent = `LAT ${e.latlng.lat.toFixed(5)}  LON ${e.latlng.lng.toFixed(5)}  Z${map.getZoom()}`;
     });
@@ -367,7 +374,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       marker.bindPopup(
         `<div class="tactical-popup-title">${escapeHtml(st.name)}</div>`
         + `<div>${escapeHtml(st.role)}</div>`
-        + `<div class="tactical-popup-meta">气象观测站 · ${st.lat.toFixed(4)}, ${st.lon.toFixed(4)}</div>`,
+        + `<div class="tactical-popup-meta">参考站址 · ${st.lat.toFixed(4)}, ${st.lon.toFixed(4)}</div>`,
       );
       marker.addTo(group);
     }
@@ -375,14 +382,15 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
 
   async function loadWeatherRadar() {
     if (!map || typeof window.L === 'undefined') return;
-    if (Date.now() - weatherRadarTimestamp < 300_000 && weatherRadarLayer) return;
+    if (Date.now() - weatherRadarTimestamp < 300_000) return;
+    weatherRadarTimestamp = Date.now();
     try {
       const resp = await fetch('https://api.rainviewer.com/public/weather-maps.json');
       if (!resp.ok) return;
       const data = await resp.json();
       const latest = data?.radar?.past?.[data.radar.past.length - 1];
       if (!latest?.path) return;
-      weatherRadarTimestamp = Date.now();
+      radarTime = Number(latest.time);
       const radarUrl = `${data.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
       if (weatherRadarLayer && overlayGroups.weather.group) {
         overlayGroups.weather.group.removeLayer(weatherRadarLayer);
@@ -401,52 +409,45 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     }
   }
 
-  async function loadFlightsLayer(eventId) {
-    const group = overlayGroups.flights.group;
-    if (!group || typeof window.L === 'undefined') return;
+  async function loadAir(eventId, epoch) {
+    if (airPending || Date.now() < nextAir) return;
+    airPending = true;
     try {
-      const res = await api(`/api/events/${encodeURIComponent(eventId)}/flights/arrivals`);
-      const rows = (res?.arrivals || []).slice(0, 14);
-      group.clearLayers();
-      flightEntities = [];
-      rows.forEach((f, idx) => {
-        const angle = (idx / Math.max(rows.length, 1)) * Math.PI * 1.4 - 0.5;
-        const radius = f.status === 'at_gate' ? 0.008 : f.status === 'landed' ? 0.018 : 0.045 + (idx % 3) * 0.018;
-        const lat = 22.309 + Math.sin(angle) * radius;
-        const lon = 113.918 + Math.cos(angle) * radius * 1.15;
-        const code = f.flight || f.callsign || `FLT-${idx + 1}`;
-        const statusLabel = { at_gate: '已到达机位', landed: '已落地', estimated: '预计到达', delayed: '延误', cancelled: '取消' }[f.status] || f.status || '到港';
-        flightEntities.push({
-          uid: `flight-${code}`,
-          source: 'flight',
-          layer: 'flights',
-          callsign: `✈ ${code}`,
-          remarks: `${f.origin || ''} · ${statusLabel}${f.baggage ? ` · 转盘 ${f.baggage}` : ''}`,
-          latitude: lat,
-          longitude: lon,
-        });
-        const icon = window.L.divIcon({
-          className: '',
-          html: `<div class="tak-pin flight"><span>✈</span></div>`,
-          iconSize: [24, 24],
-          iconAnchor: [12, 12],
-        });
-        const marker = window.L.marker([lat, lon], { icon });
-        marker.bindPopup(
-          `<div class="tactical-popup-title">✈ ${escapeHtml(code)} · ${escapeHtml(statusLabel)}</div>`
-          + `<div>始发：${escapeHtml(f.origin || '—')} · 预计：${escapeHtml(f.estimated || f.scheduled || '—')}</div>`
-          + `<div class="tactical-popup-meta">到港厅：${escapeHtml(f.hall || '—')} · 转盘：${escapeHtml(f.baggage || '—')}</div>`,
-        );
-        marker.addTo(group);
+      const result = await api(`/api/events/${encodeURIComponent(eventId)}/opensky`, {
+        signal: AbortSignal.timeout(10000),
       });
-      overlayGroups.flights.count = flightEntities.length;
+      if (epoch !== generation) return;
+      air = result;
     } catch {
-      overlayGroups.flights.count = 0;
+      if (epoch !== generation) return;
+      air = { status: 'unavailable', aircraft: [] };
+    }
+    if (epoch !== generation) return;
+    nextAir = Date.now() + Math.max(4, air.retry_in || 60) * 1000;
+    airPending = false;
+    paint();
+  }
+
+  function drawAir() {
+    const group = overlayGroups.flights.group;
+    group?.clearLayers();
+    overlayGroups.flights.count = flightEntities.length;
+    if (!group) return;
+    for (const item of flightEntities) {
+      const icon = window.L.divIcon({
+        className: 'air-symbol',
+        html: `<span style="transform:rotate(${(item.heading ?? 0) - 90}deg)">${item.ground ? '◆' : item.heading == null ? '●' : '✈'}</span>`,
+        iconSize: [24, 24],
+      });
+      const height = item.ground ? '地面' : item.altitude == null ? '高度未知' : `气压高度 ${Math.round(item.altitude)} m`;
+      window.L.marker([item.latitude, item.longitude], { icon, title: item.callsign })
+        .bindPopup(`<strong>${escapeHtml(item.callsign)}</strong> · ${height}<br>OpenSky · ICAO24 ${escapeHtml(item.uid)}<br>定位 ${clock(item.observed)} · 至 ${clock(item.expires)} 有效`)
+        .addTo(group);
     }
   }
 
   function makeIcon(layerKey, callsign) {
-    const cls = layerKey === 'friendly_pli' ? 'friendly'
+    const cls = layerKey === 'outbound' ? 'outbound' : layerKey === 'friendly_pli' ? 'friendly'
       : layerKey === 'flights' ? 'flight'
       : layerKey === 'geochat' ? 'alert'
       : 'marker';
@@ -491,24 +492,64 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     }
   }
 
-  function deriveTaskEntities() {
-    const tasks = context().data?.tasks || [];
-    return tasks.slice(0, 8).map((task, idx) => {
-      const [lat, lon] = DEMO_UNIT_ANCHORS[idx % DEMO_UNIT_ANCHORS.length];
-      return {
-        uid: `task-${task.ref.id}`,
-        source: 'task',
-        layer: 'friendly_pli',
-        callsign: `${task.owner || '现场'} · ${task.resource_label || task.title}`,
-        remarks: `${task.title}（${task.status_label || task.status}）`,
-        latitude: lat + (idx >= 4 ? 0.004 : 0),
-        longitude: lon + (idx >= 4 ? 0.004 : 0),
-      };
-    });
+  const valid = item => Date.parse(item.time) <= Date.now() && Date.parse(item.stale) > Date.now();
+
+  function inspect(uid) {
+    const { data, selectedRef, eventId } = context();
+    const task = data?.tasks.find(({ ref }) => ref.id === selectedRef?.id
+      && ref.object_type === selectedRef.object_type && ref.ontology_id === selectedRef.ontology_id);
+    const links = task ? taskLocations(task, eventId) : [];
+    if (uid !== undefined) preferredUid = uid;
+    const link = links.find(item => item.uid === preferredUid) || links[0];
+    const point = link && mapState?.entities.find(item => item.uid === link.uid && item.layer === 'friendly_pli');
+    field('task').textContent = task ? task.title : '任务定位';
+    field('check').disabled = !task;
+    field('evidence').textContent = !task ? '选择任务查看位置依据'
+      : !link ? '未绑定定位设备 · 需现场核实'
+      : !point ? `${link.label} · 缺少位置观测`
+      : !valid(point) ? `${link.label} · 位置已过期或时间无效`
+      : `${link.label} · TAK 定位于 ${new Date(point.time).toLocaleString('zh-CN')}`;
+    if (uid && point && valid(point) && map) {
+      setMode('fused');
+      map.setView([point.latitude, point.longitude], 15);
+    }
   }
 
+  function paint() {
+    if (!visible) return;
+    const now = Date.now() / 1000;
+    const all = mapState?.entities || [];
+    const current = all.filter(valid);
+    field('observations').textContent = !mapState ? '现场观测未知'
+      : `TAK · ${current.length} 有效 / ${all.length - current.length} 失效`;
+    if (radarTime && (now - radarTime > 1200 || now < radarTime)) {
+      if (weatherRadarLayer) overlayGroups.weather.group?.removeLayer(weatherRadarLayer);
+      radarTime = 0;
+    }
+    field('radar').textContent = radarTime ? '雷达 · ' + clock(radarTime) : '雷达 · 无有效观测';
+    flightEntities = (air?.aircraft || []).filter(item => item.observed <= now && item.expires > now);
+    const status = { disabled: '未启用', limited: '限流', unavailable: '同步失败' };
+    const label = !air ? '待读取' : status[air.status] || (flightEntities.length
+      ? `${flightEntities.length} 架 · ${clock(air.snapshot)}`
+      : air.aircraft.length || now - air.snapshot >= 90 ? '已过期' : '未观测到');
+    const airLabel = 'OpenSky · ' + label;
+    if (field('air').textContent !== airLabel) field('air').textContent = airLabel;
+    field('air').classList.toggle('fresh', flightEntities.length > 0);
+    inspect();
+    const items = [...current, ...(mapState?.outbound || []), ...localPoints];
+    const next = JSON.stringify([items, flightEntities]);
+    if (signature === next) return;
+    signature = next;
+    drawAir();
+    renderEntities(items);
+  }
+
+  setInterval(() => { if (visible && !document.hidden) paint(); }, 1000);
+  field('home').onclick = () => map?.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
+  field('airport').onclick = () => map?.setView([22.31, 113.92], 13);
+
   function renderEntities(items) {
-    for (const key of ['friendly_pli', 'markers', 'geochat']) {
+    for (const key of ['friendly_pli', 'markers', 'geochat', 'outbound']) {
       overlayGroups[key].group?.clearLayers();
       overlayGroups[key].count = 0;
     }
@@ -523,16 +564,15 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       return;
     }
     for (const item of items) {
-      const groupKey = item.layer === 'alerts' ? 'geochat' : (overlayGroups[item.layer] ? item.layer : 'markers');
+      const groupKey = item.source === 'outbound_cot' ? 'outbound' : item.layer === 'alerts' ? 'geochat' : (overlayGroups[item.layer] ? item.layer : 'markers');
       overlayGroups[groupKey].count += 1;
       if (map && overlayGroups[groupKey].group) {
         const marker = window.L.marker([item.latitude, item.longitude], {
           icon: makeIcon(groupKey, item.callsign),
         });
-        const badge = item.source === 'inbound_cot' ? 'OTS 入站 CoT'
-          : item.source === 'task' ? '调度任务 / 人员车辆'
+        const badge = item.source === 'inbound_cot' ? `TAK · ${new Date(item.time).toLocaleString('zh-CN')}`
           : item.source === 'local' ? '本地标点'
-          : `OTS 出站 · ${item.status || '已发送'}`;
+          : `OTS 出站 · ${item.status || '状态未知'}`;
         marker.bindPopup(
           `<div class="tactical-popup-title">${escapeHtml(item.callsign)}</div>`
           + (item.remarks ? `<div>${escapeHtml(item.remarks)}</div>` : '')
@@ -541,14 +581,14 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
         marker.addTo(overlayGroups[groupKey].group);
       }
     }
-    for (const item of allItems.slice(0, 24)) {
+    for (const item of allItems) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'tactical-entity-btn';
       const title = document.createElement('span');
-      title.textContent = item.callsign;
+      title.textContent = item.source === 'outbound_cot' ? '出站记录 · ' + item.callsign : item.callsign;
       const meta = document.createElement('small');
-      meta.textContent = `${item.latitude.toFixed(3)}, ${item.longitude.toFixed(3)}`;
+      meta.textContent = item.observed ? `OpenSky · ${clock(item.observed)}` : `${item.latitude.toFixed(3)}, ${item.longitude.toFixed(3)}`;
       btn.append(title, meta);
       btn.addEventListener('click', () => {
         if (map) map.flyTo([item.latitude, item.longitude], Math.max(map.getZoom(), 15), { duration: 0.45 });
@@ -708,28 +748,62 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     if (!showOts && map) setTimeout(() => map.invalidateSize(), 60);
   }
 
+  function reset() {
+    generation++;
+    loading = airPending = false;
+    mapState = air = null;
+    preferredUid = signature = undefined;
+    nextAir = 0;
+    localPoints = [];
+    flightEntities = [];
+    drawAir();
+    renderEntities([]);
+    syncCustomLayers([]);
+    pendingLatLng = null;
+    dropMode = false;
+    pointDialog.close();
+    xyzDialog.close();
+    canvas.classList.remove('drop-mode');
+    dropPointBtn.classList.remove('active');
+    setToast('');
+    setMode('fused');
+    otsFrame.removeAttribute('src');
+    otsOpenLink.removeAttribute('href');
+    otsPill.textContent = '等待同步';
+    map?.closePopup();
+    map?.setView(DEFAULT_CENTER, DEFAULT_ZOOM, { animate: false });
+  }
+
   async function refresh() {
     const eventId = context().eventId;
     if (!eventId || !visible) return;
     ensureMap();
+    paint();
+    const epoch = generation;
+    loadAir(eventId, epoch);
+    loadWeatherRadar();
+    if (loading) return;
+    loading = true;
     try {
-      const [nextState] = await Promise.all([
-        api(`/api/events/${encodeURIComponent(eventId)}/tak/map-state`),
-        loadFlightsLayer(eventId),
-        loadWeatherRadar(),
-      ]);
-      mapState = nextState;
-      otsPill.classList.toggle('connected', Boolean(mapState.configured));
-      const host = mapState.ots_host || '47.238.64.250';
-      otsPill.textContent = mapState.configured
-        ? `香港 OTS 已连接 · ${mapState.recipient_uid}`
-        : `香港 OTS · ${host}`;
-      if (mapState.ots_map_url) otsOpenLink.href = mapState.ots_map_url;
-      const combined = [...deriveTaskEntities(), ...mapState.entities, ...mapState.outbound, ...localPoints];
-      renderEntities(combined);
-      syncCustomLayers(mapState.layers || []);
-    } catch (err) {
-      setToast(`同步态势失败：${err.message}`);
+      const next = await api(`/api/events/${encodeURIComponent(eventId)}/tak/map-state`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (epoch !== generation) return;
+      mapState = next;
+      otsPill.textContent = next.configured ? 'TAK 已配置' : 'TAK 未配置';
+      if (next.ots_map_url) otsOpenLink.href = next.ots_map_url;
+      if (mode === 'ots') setMode(mode);
+      syncCustomLayers(next.layers || []);
+    } catch {
+      if (epoch !== generation) return;
+      mapState = null;
+      otsPill.textContent = 'TAK 同步失败';
+      syncCustomLayers([]);
+    } finally {
+      if (epoch === generation) {
+        loading = false;
+        paint();
+      }
     }
   }
 
@@ -773,8 +847,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
             longitude: Number(lng.toFixed(6)),
           }),
         });
-        showSuccess(`已推送 CoT 标点「${title}」到香港 OpenTAKServer（${res.status}）`);
-        setToast(`CoT 已发送：${res.cot_uid}`);
+        showSuccess(`CoT 标点「${title}」（${res.status}）`);
+        setToast(`CoT ${res.status} · ${res.cot_uid}`);
         await refresh();
       } catch (err) {
         showError(err.message);
@@ -785,12 +859,12 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
         source: 'local',
         layer: 'markers',
         callsign: title,
-        remarks: '本地标点（配置 OPS_TAK_* 后自动推送至香港 OpenTAKServer）',
+        remarks: '本地标点 · 未发送',
         latitude: Number(lat.toFixed(6)),
         longitude: Number(lng.toFixed(6)),
       });
       setToast(`已在本地标注「${title}」`);
-      renderEntities([...deriveTaskEntities(), ...(mapState?.entities || []), ...(mapState?.outbound || []), ...localPoints]);
+      paint();
     }
   });
 
@@ -803,6 +877,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   });
 
   importInput?.addEventListener('change', async () => {
+    const epoch = generation;
     const files = [...(importInput.files || [])];
     importInput.value = '';
     if (!files.length) return;
@@ -810,6 +885,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     for (const file of files) {
       try {
         const text = await file.text();
+        if (epoch !== generation) return;
         const lower = file.name.toLowerCase();
         const kind = lower.endsWith('.kml') ? 'kml'
           : lower.endsWith('.gpx') ? 'gpx'
@@ -825,6 +901,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
           method: 'POST',
           body: JSON.stringify({ name, kind, color, opacity: 0.85, geojson }),
         });
+        if (epoch !== generation) return;
         lastId = created.id;
         showSuccess(`已导入 ${kind.toUpperCase()} 图层「${created.name}」`);
       } catch (err) {
@@ -884,6 +961,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     visible = Boolean(nextVisible);
     root.hidden = !visible;
     if (visible) {
+      if (collapseLayers) setMode('fused');
       stage.classList.toggle('layers-collapsed', Boolean(collapseLayers));
       if (toggleLayersBtn) toggleLayersBtn.textContent = collapseLayers ? '展开图层' : '隐藏图层';
       ensureMap();
@@ -892,5 +970,5 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     }
   }
 
-  return { refresh, setVisible };
+  return { refresh, setVisible, inspect, reset };
 }
