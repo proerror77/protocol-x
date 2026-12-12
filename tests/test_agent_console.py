@@ -25,6 +25,11 @@ class AgentConsoleTests(unittest.TestCase):
         self.assertGreater(len(snap["tasks"]), 0)
         self.assertGreater(len(snap["resources"]), 0)
 
+        self.assertEqual(self.client.get("/api/events/golf-demo/ontology/overview", headers=self.staff).status_code, 403)
+        missing = self.client.post("/api/events/golf-demo/agent/chat", headers=self.dispatcher,
+                                   json={"prompt": "换车", "selected_task_id": "removed"})
+        self.assertEqual(missing.status_code, 409)
+
         # Staff cannot invoke central dispatch agent
         denied = self.client.post(
             "/api/events/golf-demo/agent/chat",

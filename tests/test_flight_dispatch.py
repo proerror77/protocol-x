@@ -60,6 +60,26 @@ class FlightDispatchTests(unittest.TestCase):
             "parameters": proposal["parameters"], "idempotency_key": "confirm-" + proposal["id"],
         })
 
+    def test_agent_uses_the_current_authorized_proposal(self):
+        def plan(prompt):
+            response = self.client.post(f"/api/events/{EVENT}/agent/chat", json={
+                "selected_task_id": "dispatch-time-001", "prompt": prompt,
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["plan"]
+
+        self.assertEqual(plan("按航班建议调整时间"), [])
+        self.bind("dispatch-time-001")
+        self.assertEqual(plan("接机延后 30 分钟"), [])  # no previous pickup time
+        step, = plan("按航班建议调整时间")
+        self.assertEqual(step["proposal_id"], self.proposal("reschedule_pickup")["id"])
+        payload = {k: v for k, v in step.items()
+                   if k in {"target_ref", "proposal_id", "expected_version", "action_type", "parameters"}}
+        payload["idempotency_key"] = "agent-" + step["id"]
+        response = self.client.post(f"/api/events/{EVENT}/actions", json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(plan("按航班建议调整时间"), [])
+
     def test_reschedule_requires_authorized_confirmation_and_is_idempotent(self):
         self.bind("dispatch-time-001")
         p = self.proposal("reschedule_pickup")

@@ -27,6 +27,23 @@ def verify(page, port):
     assert "过期" in page.locator("#map-air").inner_text()
     assert page.locator(".tak-pin").count() == 0
 
+    # Simulate a concurrent task update without writing to any business endpoint.
+    page.locator(".agent-quick-btn").first.click()
+    page.locator(".agent-plan-step").first.wait_for()
+    assert page.locator(".agent-plan-step button:enabled").count() > 0
+
+    def newer_workspace(route):
+        response = route.fetch()
+        snapshot = response.json()
+        for task in snapshot["tasks"]:
+            task["version"] += 1
+        route.fulfill(response=response, json=snapshot)
+
+    page.route("**/golf-hkg-dispatch-demo/workspace", newer_workspace)
+    page.locator("#refresh-button").click()
+    page.get_by_text("已失效 · 请重新生成", exact=True).first.wait_for()
+    assert not page.locator(".agent-plan-step button:enabled").count()
+    assert not page.locator(".agent-plan-all").count()
     page.locator(".task-card").nth(1).click()
     page.locator("#map-check").click()
     assert "故障换车" in page.locator("#message-text").input_value()
@@ -39,6 +56,9 @@ def verify(page, port):
     page.select_option("#event-select", "conference-demo")
     page.wait_for_function("document.querySelector('#map-air').innerText.includes('未启用')")
     assert not page.locator("#message-text").input_value()
+    assert not page.locator(".agent-plan-step").count()
+    page.locator("#role-staff").click()
+    page.locator("[data-right-tab=agent]").wait_for(state="hidden")
     for width in [1280, 1024, 768, 390]:
         page.set_viewport_size({"width": width, "height": 820})
         assert page.evaluate("document.documentElement.scrollWidth") <= width

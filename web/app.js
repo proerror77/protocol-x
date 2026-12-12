@@ -3,7 +3,7 @@ import { createArrivalDesk } from './arrival-desk.js?v=reception-runtime-1';
 import { createPickupDesk } from './pickup.js?v=reception-1';
 import { createTacticalMap } from './tactical-map.js?v=situational-1';
 import { createVideoWall } from './video-wall.js?v=vid-2';
-import { createAgentConsole } from './agent-console.js?v=agent-1';
+import { createAgentConsole } from './agent-console.js?v=review-2';
 import { mapEnabled, taskLocations, updateLive } from './live.js?v=flights-map-1';
 
 const $ = (selector) => document.querySelector(selector);
@@ -78,13 +78,13 @@ function showError(message) { $('#error-text').textContent = message; $('#error-
 function showSuccess(message) { $('#success-banner').textContent = message; $('#success-banner').hidden = false; clearTimeout(state.timer); state.timer = setTimeout(() => { $('#success-banner').hidden = true; }, 6500); }
 function setConnection(ok, message) { $('#connection-dot').className = `status-dot ${ok ? 'ready' : 'failed'}`; const label = $('#connection-label'); if (label.textContent !== message) label.textContent = message; }
 function setRightTab(tab) {
-  if (state.role === 'staff' && tab === 'actions') tab = 'communication';
+  if (state.role === 'staff' && ['agent', 'actions'].includes(tab)) tab = 'communication';
   state.rightTab = tab;
   document.querySelectorAll('[data-right-tab]').forEach((btn) => {
     const active = btn.dataset.rightTab === tab;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
-    if (btn.dataset.rightTab === 'actions') btn.hidden = state.role === 'staff';
+    if (['agent', 'actions'].includes(btn.dataset.rightTab)) btn.hidden = state.role === 'staff';
   });
   if (state.view === 'overview') {
     document.querySelectorAll('.cockpit-right [data-panel]').forEach((panel) => {
@@ -533,6 +533,7 @@ async function switchWorkspace(change) {
   workspaceWatch = null;
   closeDialog();
   tacticalMap.reset();
+  agentConsole.reset();
   change();
   state.data = null;
   state.selectedRef = undefined;

@@ -31,3 +31,7 @@
 1. 用独立临时数据库运行本机演练，保持 OpenSky 关闭。运行 `python run.py --port 8376 --db /tmp/toc-8376.db`。
 2. 在有 Chrome 和 Python Playwright 的环境运行 `python3 scripts/check_command_map.py 8376`。脚本注入合成航空器，验证弹窗、过期移除、无虚构车辆、草稿关联、全屏、活动切换和四档宽度。需能访问现有 Leaflet CDN。
 3. 运行 `python -m pytest -q`。测试环境使用 requirements-dev.txt、requirements-pilot.txt、pytest、rns==1.6.1 和 lxmf==1.3.1。OpenSky 单测使用内存响应，无上游调用。
+
+## 调度建议复核
+
+规则生成的计划保留最初的任务版本和同一重试键。任务、可选资源或关联建议变化时，在工作区刷新后撤下失效步骤的执行权限。共用任务或替换资源的步骤需逐步复核。切换活动或身份时清除旧建议，丢弃迟到的回复。航班改时仅能引用当前调度员有权确认的航班建议，执行时再次检查证据。此路径仍使用本地规则与人工确认，不等同于 MDN Scenario 审批。
