@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import Depends, HTTPException, Response
 from pydantic import Field
@@ -464,7 +464,7 @@ class RnsGateway:
             with self.store.connect(write=True) as conn:
                 conn.execute(
                     "UPDATE rns_outbound_deliveries SET status='failed', updated_at=? "
-                    "WHERE event_id=? AND envelope_id=? AND dest_hash=?",
+                    "WHERE event_id=? AND envelope_id=? AND dest_hash=? AND ack_received_at IS NULL",
                     (stamp(), event_id, envelope_id, dest_hash_hex),
                 )
 
@@ -472,6 +472,62 @@ class RnsGateway:
         msg.register_failed_callback(on_failed)
         self.router.handle_outbound(msg)
         return msg.hash.hex() if getattr(msg, "hash", None) else None
+
+    def dispatch_vehicle_change(self, event_id: str, driver: str, effect_id: str, payload: dict) -> dict:
+        """Reserve one destination before queueing. An uncertain send is read-only on retry."""
+        envelope_id = str(uuid5(NAMESPACE_URL, "toc:vehicle:" + effect_id))
+        fingerprint = hashlib.sha256(dump([event_id, driver, effect_id, payload]).encode()).hexdigest()
+        key = (event_id, envelope_id)
+        now = stamp()
+        with self.store.connect(write=True) as conn:
+            existing = conn.execute(
+                "SELECT * FROM rns_outbound_deliveries WHERE event_id=? AND envelope_id=?", key
+            ).fetchone()
+            if existing:
+                envelope = json.loads(existing["detail"])
+                if envelope["fingerprint"] != fingerprint:
+                    raise HTTPException(409, "Effect already bound to a different vehicle change")
+                if existing["status"] != "path_pending":
+                    return dict(existing)
+            if not self.running or self.router is None:
+                raise HTTPException(503, "RNS gateway offline")
+            destinations = conn.execute("""
+                SELECT DISTINCT r.dest_hash FROM field_rns_devices r
+                JOIN field_devices d ON d.token_hash=r.token_hash AND d.person_id=r.person_id
+                JOIN field_members m ON m.person_id=r.person_id
+                JOIN field_channels c ON c.id=m.channel_id
+                WHERE c.event_id=? AND c.kind='group' AND r.person_id=?
+                  AND r.revoked_at IS NULL AND d.revoked_at IS NULL AND d.expires_at>?
+                  AND NOT EXISTS (SELECT 1 FROM field_suspensions s WHERE s.person_id=r.person_id)
+                """, (event_id, driver, now)).fetchall()
+            if len(destinations) != 1:
+                raise HTTPException(409, "Expected one active driver destination")
+            dest = destinations[0]["dest_hash"]
+            if existing:
+                if existing["dest_hash"] != dest:
+                    raise HTTPException(409, "Driver device changed")
+                conn.execute("UPDATE rns_outbound_deliveries SET status='sending', updated_at=? "
+                             "WHERE event_id=? AND envelope_id=?", (now, *key))
+            else:
+                envelope = EnvelopeV1(
+                    envelope_id=envelope_id, kind="task", event_id=event_id, actor="toc-gateway",
+                    device_id=self.lxmf_destination_hash_hex or "toc-gateway", created_at=now,
+                    priority=2, idempotency_key=effect_id, fingerprint=fingerprint,
+                    trace=EnvelopeTrace(origin_radio="RNS_IP", gateway_actor="toc-gateway"),
+                    payload=payload,
+                ).model_dump(by_alias=True, exclude_none=True)
+                conn.execute("INSERT INTO rns_outbound_deliveries VALUES (?,?,?,?,NULL,'sending',?,?,?,NULL)",
+                             (*key, dest, driver, dump(envelope), now, now))
+
+        message_hash = self._queue_lxmf_message(dest, "Vehicle assignment", envelope)
+        with self.store.connect(write=True) as conn:
+            # A fast delivery callback may already have recorded the terminal state.
+            conn.execute("""UPDATE rns_outbound_deliveries SET lxmf_message_hash=?, updated_at=?,
+                            status=CASE WHEN status='sending' THEN ? ELSE status END
+                            WHERE event_id=? AND envelope_id=? AND dest_hash=?""",
+                         (message_hash, stamp(), "dispatched" if message_hash else "path_pending", *key, dest))
+            return dict(conn.execute("SELECT * FROM rns_outbound_deliveries WHERE event_id=? AND envelope_id=?",
+                                     key).fetchone())
 
     def dispatch_to_field(
         self,

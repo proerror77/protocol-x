@@ -125,6 +125,10 @@ def create_app(db_path=None):
     arrivals = ArrivalFeed()
     pickup = PickupWatch(store, arrivals, definitions)
     foundry_settings = FoundryBridgeSettings.from_env()
+    if foundry_settings and foundry_settings.delivery_event_id and (
+        not settings.tokens or foundry_settings.delivery_event_id not in activities
+    ):
+        raise ValueError("Foundry delivery requires an authenticated, configured pilot event")
     foundry_bridge = FoundryBridge(foundry_settings) if foundry_settings else None
     reception = ArrivalDesk(store, definitions, pickup, field, foundry_bridge=foundry_bridge)
     from .bindings import candidates, project_task
@@ -312,8 +316,6 @@ def create_app(db_path=None):
     @app.post("/api/events/{event_id}/actions")
     def action(event_id: str, body: ActionInput, user=Depends(identity)):
         active_bridge = app.state.foundry_bridge
-        if active_bridge is not None and active_bridge.settings.mode == "primary":
-            active_bridge.forward_task_action(event_id, body, user)
         with store.connect(write=True) as conn:
             receipt, deduplicated = execute_task_action(
                 conn,
@@ -325,8 +327,16 @@ def create_app(db_path=None):
                 new_id_fn=new_id,
                 enrich_conflict=False,
             )
+            # Local checks and replay detection must precede any remote mutation.
+            # A primary rejection rolls back the uncommitted local projection.
+            if active_bridge is not None and not deduplicated:
+                _, definition = event_and_definition(conn, event_id, definitions)
+                row = resolve(conn, event_id, body.target_ref.model_dump())
+                pickup_at = json.loads(row["data"]).get(definition["binding"].get("pickup_time"))
+                if active_bridge.settings.mode == "primary":
+                    active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
         if active_bridge is not None and active_bridge.settings.mode == "shadow" and not deduplicated:
-            active_bridge.forward_task_action(event_id, body, user)
+            active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
         return receipt
 
     web = ROOT / "web"

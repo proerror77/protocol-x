@@ -250,7 +250,7 @@ function makeScenarioReviewAction(apiName, description, fields, requiredFields, 
 
 export const tocOntologyDocument = {
   id: 'TocOperations',
-  version: '3.0.2',
+  version: '3.0.3',
 
   // ===========================================================================
   // R5 — Shared Properties & Value Types
@@ -2351,6 +2351,7 @@ export const tocOntologyDocument = {
           name: 'dispatchVehicleChangeRns',
           handler: 'DispatchRnsEnvelope',
           payload: {
+            expectedRevision: input('expectedRevision'),
             kind: lit('task'),
             transferId: inputPath('transfer', 'id'),
             vehicleId: inputPath('vehicle', 'id'),
@@ -2430,6 +2431,7 @@ export const tocOntologyDocument = {
           name: 'dispatchVehicleReplacedRns',
           handler: 'DispatchRnsEnvelope',
           payload: {
+            expectedRevision: input('expectedRevision'),
             kind: lit('task'),
             transferId: inputPath('transfer', 'id'),
             vehicleId: inputPath('vehicle', 'id'),
@@ -2898,6 +2900,7 @@ export const tocOntologyDocument = {
           name: 'dispatchStageToTak',
           handler: 'DispatchTakCot',
           payload: {
+            expectedRevision: input('expectedRevision'),
             planId: inputPath('plan', 'id'),
             stage: input('targetStage'),
           },
@@ -2961,6 +2964,7 @@ export const tocOntologyDocument = {
           name: 'dispatchCheckInToTak',
           handler: 'DispatchTakCot',
           payload: {
+            expectedRevision: input('expectedRevision'),
             planId: inputPath('plan', 'id'),
             stage: lit('checkedIn'),
           },

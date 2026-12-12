@@ -50,25 +50,27 @@ async function resolveEventId(ref, context) {
   return obj?.properties?.eventId ?? null;
 }
 
-async function postEdgeBridge(path, payload) {
+async function postEdgeBridge(path, payload, context, evidence) {
   const baseUrl = (process.env.TOC_EDGE_BRIDGE_URL || '').trim().replace(/\/+$/, '');
-  if (!baseUrl) {
-    return { delivered: false, mode: 'dry_run', path };
-  }
   const token = (process.env.TOC_EDGE_BRIDGE_TOKEN || '').trim();
+  if (!baseUrl || !token) throw new Error('TOC Edge Bridge is not configured');
+  const effectId = context?.idempotencyKey;
+  if (evidence && !effectId) throw new Error('Missing committed effect ID');
   const res = await fetch(`${baseUrl}${path}`, {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(payload),
+    signal: context?.signal,
+    redirect: 'error',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(evidence ? { ...payload, effectId } : payload),
   });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new Error(`TOC Edge Bridge ${path} failed (${res.status}): ${detail.slice(0, 300)}`);
+  if (res.status !== 200) {
+    throw Object.assign(new Error(`TOC Edge Bridge ${path} failed (${res.status})`), { status: res.status });
   }
-  return res.json().catch(() => ({ delivered: true }));
+  const receipt = await res.json();
+  if (receipt?.delivered !== true || (evidence && (
+    receipt.effectId !== effectId || receipt.evidence !== evidence || !receipt.received_at
+    || !(evidence === 'tak_server_readback' ? receipt.cot_uid : receipt.envelope_id)
+  ))) throw new Error('Missing or mismatched TOC delivery evidence');
 }
 
 export async function register() {
@@ -218,15 +220,15 @@ export async function register() {
   const effects = new Map([
     [
       'DispatchTakCot',
-      async (payload) => postEdgeBridge('/internal/foundry-effects/tak-cot', payload),
+      (payload, context) => postEdgeBridge('/internal/foundry-effects/tak-cot', payload, context, 'tak_server_readback'),
     ],
     [
       'DispatchRnsEnvelope',
-      async (payload) => postEdgeBridge('/internal/foundry-effects/rns-envelope', payload),
+      (payload, context) => postEdgeBridge('/internal/foundry-effects/rns-envelope', payload, context, 'lxmf_delivery'),
     ],
     [
       'NotifyChannelFeed',
-      async (payload) => postEdgeBridge('/internal/foundry-effects/channel-feed', payload),
+      (payload, context) => postEdgeBridge('/internal/foundry-effects/channel-feed', payload, context),
     ],
   ]);
 

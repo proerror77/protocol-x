@@ -59,3 +59,11 @@ node node_modules/@mdn-foundry/engine/apps/engine.js indexer
 | `POST /api/rns/v1/envelopes` | 离线 Ed25519/ECDSA 验签、3 层去重、409 协商格式组装 | 验签通过后转调 Foundry Action / `RecordTakObservation` |
 | `GET /api/events/{event_id}/tak/*` & CoT 入站 | OpenTAKServer TLS CoT 2.0 编解码 | 入站写 `RecordTakObservation`；出站由 Foundry `DispatchTakCot` Outbox 驱动 |
 | LiveKit PTT / 流式 ASR | 实时音频流、话权租约、转写 | 转写结果作为只读观测触发 Foundry `Indexer -> Automate -> DispatchCopilot` |
+
+### 3.0.3 现场回执与升级
+
+- 现场发送默认关闭。仅在已授权的独立试点环境配置 `OPS_FOUNDRY_MODE=primary`、`OPS_FOUNDRY_DELIVERY_EVENT_ID`（单个活动）、试点身份和匹配的桥接密钥。历史导入、回放及影子环境应与现场使用独立的 Worker、出站队列和凭证。不要在切换后重放演练期间的积压任务。
+- Worker 从运行时取得 effect ID。3.0.3 的四个出站定义带上动作执行前的 expectedRevision。升级前核对旧队列，旧记录缺少版本时将被拒绝。回调读回当前对象、活动、动作后版本和目标属性。一次版本检查与实际发送之间仍有时间差。
+- 接待节点只在全员达到该阶段后向 Foundry 提交。TAK 的成功凭据是 OpenTAKServer 回读同一条 GeoChat。换车消息只发送至当前司机唯一的有效设备，LXMF 的成功凭据是该消息的传输回执。两者均不能证明人员已确认或服务已完成。
+- 503 表示没有足够的送达证据。使用同一 effect ID 重试。RNS 的 sending 或 dispatched 只读回记录，只有尚未找到路径的 path_pending 允许重新尝试排队。进程在登记后崩溃、最终回执丢失或失败时，需核对原始消息再人工处理。不要创建替代指令掩盖未知结果。
+- HTTP 主模式在本地写事务内完成校验后调用远端，远端拒绝使本地事务回滚。远端慢请求会占用写锁。跨库提交仍可能出现远端已成功、本地提交失败的情况，恢复时须核对原请求 ID。资源预约沿用两小时窗口，优先取 Foundry 的 pickupAt，缺失时取本地计划时间，缺少有效时区时禁止转发资源变更。

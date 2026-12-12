@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Unit tests for TOC Foundry Solution (`TocOperations@3.0.0`) implementation handlers,
+ * Unit tests for TOC Foundry Solution (`TocOperations@3.0.3`) implementation handlers,
  * Ontology v3.0.0 schema contracts, lint rules, Scenario decisions, and manifest/package digests.
  */
 import assert from 'node:assert/strict';
@@ -21,7 +21,7 @@ async function main() {
   assert.equal(manifest.format, 'ontology-installation-v1');
   assert.equal(pkg.format, 'eigos-ontology-package-v1');
   assert.equal(pkg.ontology, 'TocOperations');
-  assert.equal(pkg.version, '3.0.2');
+  assert.equal(pkg.version, '3.0.3');
   assert.equal(manifest.definitionDigest, pkg.digest);
   assert.equal(
     createHash('sha256').update(implBytes).digest('hex'),
@@ -268,7 +268,39 @@ async function main() {
   assert.equal(parsed.strategy, 'move');
   assert.throws(() => reg.scenarioDecisions.parseDecision({ strategy: 'auto_override' }));
 
-  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.0.0)');
+  // A resolved effect marks the Outbox complete. Only matching evidence can resolve.
+  const originalFetch = globalThis.fetch;
+  const effectId = 'a'.repeat(64);
+  const context = { idempotencyKey: effectId, signal: new AbortController().signal };
+  const send = reg.effects.get('DispatchTakCot');
+  process.env.TOC_EDGE_BRIDGE_URL = 'http://test.invalid';
+  process.env.TOC_EDGE_BRIDGE_TOKEN = 'test-only';
+  try {
+    let reply;
+    globalThis.fetch = async (_, init) => {
+      assert.equal(JSON.parse(init.body).effectId, effectId);
+      assert.equal(init.signal, context.signal);
+      return reply;
+    };
+    reply = new Response('invalid');
+    await assert.rejects(send({}, context), SyntaxError);
+    reply = Response.json({ delivered: false }, { status: 503 });
+    await assert.rejects(send({}, context), { status: 503 });
+    const receipt = { delivered: true, evidence: 'tak_server_readback', cot_uid: 'uid',
+      effectId, received_at: '2026-12-12T00:01:00Z' };
+    reply = Response.json({ ...receipt, effectId: 'old' });
+    await assert.rejects(send({}, context), /mismatched/);
+    reply = Response.json(receipt);
+    await assert.rejects(reg.effects.get('DispatchRnsEnvelope')({}, context), /mismatched/);
+    reply = Response.json(receipt);
+    await send({}, context);
+    delete process.env.TOC_EDGE_BRIDGE_URL;
+    await assert.rejects(send({}, context), /not configured/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.0.3)');
 }
 
 main().catch((err) => {

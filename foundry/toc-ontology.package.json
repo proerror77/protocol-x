@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "TocOperations",
-  "version": "3.0.2",
-  "digest": "10ecae3c309811b4029470e603d756b0fc4b3890a12ae056188adfda285c0564",
+  "version": "3.0.3",
+  "digest": "6275214c6ffefcbb45151b6394e507600022a87effb1309a55c6014bd2d11539",
   "document": {
     "id": "TocOperations",
-    "version": "3.0.2",
+    "version": "3.0.3",
     "sharedProperties": [
       {
         "apiName": "eventId",
@@ -6577,6 +6577,9 @@
             "name": "dispatchVehicleChangeRns",
             "handler": "DispatchRnsEnvelope",
             "payload": {
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              },
               "kind": {
                 "literal": "task"
               },
@@ -6854,6 +6857,9 @@
             "name": "dispatchVehicleReplacedRns",
             "handler": "DispatchRnsEnvelope",
             "payload": {
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              },
               "kind": {
                 "literal": "task"
               },
@@ -8128,6 +8134,9 @@
             "name": "dispatchStageToTak",
             "handler": "DispatchTakCot",
             "payload": {
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              },
               "planId": {
                 "parameter": "plan",
                 "path": [
@@ -8282,6 +8291,9 @@
             "name": "dispatchCheckInToTak",
             "handler": "DispatchTakCot",
             "payload": {
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              },
               "planId": {
                 "parameter": "plan",
                 "path": [

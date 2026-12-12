@@ -26,9 +26,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Literal
 
 from fastapi import HTTPException, Request
+from pydantic import Field
 
 from .channel_feed import bump_feed
 from .models import StrictModel
+from .tak import record_delivery
 
 LOG = logging.getLogger(__name__)
 HK_TZ = timezone(timedelta(hours=8))
@@ -74,6 +76,7 @@ class FoundryBridgeSettings:
     host_header: str | None = None
     bridge_secret: str | None = None
     timeout_s: float = 5.0
+    delivery_event_id: str | None = None
 
     @classmethod
     def from_env(cls) -> FoundryBridgeSettings | None:
@@ -104,6 +107,7 @@ class FoundryBridgeSettings:
             service_client_id=service_client_id,
             host_header=host_header,
             bridge_secret=bridge_secret,
+            delivery_event_id=os.getenv("OPS_FOUNDRY_DELIVERY_EVENT_ID", "").strip() or None,
             timeout_s=timeout_s,
         )
 
@@ -115,17 +119,20 @@ class ChannelFeedEffectInput(StrictModel):
     action: str
 
 
-class TakCotEffectInput(StrictModel):
-    eventId: str | None = None
-    planId: str
-    stage: str
+class DeliveryEffect(StrictModel):
+    effectId: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expectedRevision: int = Field(strict=True, ge=1)
 
 
-class RnsEnvelopeEffectInput(StrictModel):
-    eventId: str | None = None
-    kind: str
-    transferId: str
-    vehicleId: str
+class TakCotEffectInput(DeliveryEffect):
+    planId: str = Field(min_length=1, max_length=120)
+    stage: Literal["met", "boarded", "hotelHandoff", "checkedIn"]
+
+
+class RnsEnvelopeEffectInput(DeliveryEffect):
+    kind: Literal["task"]
+    transferId: str = Field(min_length=1, max_length=120)
+    vehicleId: str = Field(min_length=1, max_length=120)
 
 
 def _default_allocation_window(pickup_at: str | None = None, window_minutes: int = 120) -> tuple[str, str]:
@@ -675,8 +682,18 @@ class FoundryBridge:
             if object_type in ("TransferLeg", "Session")
             else None
         )
+        if self.settings.delivery_event_id and self.settings.mode == "primary" and (
+            not live or self._extract_prop(live, "eventId") != event_id or self._extract_revision(live) is None
+        ):
+            raise HTTPException(409, "无法核实 Foundry 任务所属活动与版本")
         resolved_resource_id = current_resource_id
         if live is not None:
+            live_event = self._extract_prop(live, "eventId")
+            if live_event and live_event != event_id:
+                if self.settings.mode == "shadow":
+                    return {"mirrored": False, "mode": "shadow", "error": "Event mismatch"}
+                raise HTTPException(409, "Foundry 对象不属于当前活动")
+            pickup_at = self._extract_prop(live, "pickupAt") or pickup_at
             if action_type == "acknowledge":
                 state_key = "dispatchState" if object_type == "TransferLeg" else "sessionState"
                 if self._extract_prop(live, state_key) == "acknowledged":
@@ -693,6 +710,15 @@ class FoundryBridge:
                 if resolved_resource_id and resolved_resource_id == body.parameters.replacement_ref.id:
                     return {"mirrored": True, "mode": self.settings.mode, "already_in_target_state": True, "response": {"noop": True}}
 
+        if action_type == "replace_resource":
+            try:
+                start = datetime.fromisoformat(pickup_at) if isinstance(pickup_at, str) else None
+            except ValueError:
+                start = None
+            if start is None or start.tzinfo is None:
+                if self.settings.mode == "shadow":
+                    return {"mirrored": False, "mode": "shadow", "error": "Schedule unavailable"}
+                raise HTTPException(409, "缺少带时区的任务时间，无法预约资源")
         mapped = self.map_task_action(
             event_id,
             body,
@@ -723,13 +749,23 @@ class FoundryBridge:
         mapped = self.map_arrival_stage(plan_id, body, hotel_stay_id=hotel_stay_id)
         target_stage = STAGE_TO_FOUNDRY.get(body.stage)
         live = self._resolve_live_object("ArrivalPlan", plan_id)
+        if self.settings.delivery_event_id and self.settings.mode == "primary" and (
+            not live or self._extract_prop(live, "eventId") != event_id or self._extract_revision(live) is None
+        ):
+            raise HTTPException(409, "无法核实 Foundry 接待计划所属活动与版本")
         if live is not None:
+            live_event = self._extract_prop(live, "eventId")
+            if live_event and live_event != event_id:
+                if self.settings.mode == "shadow":
+                    return {"mirrored": False, "mode": "shadow", "error": "Event mismatch"}
+                raise HTTPException(409, "Foundry 接待计划不属于当前活动")
             if target_stage and self._extract_prop(live, "receptionStage") == target_stage:
                 return {"mirrored": True, "mode": self.settings.mode, "already_in_target_state": True, "response": {"noop": True}}
             live_rev = self._extract_revision(live)
             if live_rev is not None:
                 mapped["parameters"]["expectedRevision"] = live_rev
-        idem = f"arrival-stage:{body.idempotency_key}" if body.idempotency_key else None
+        request_id = body.request_id or body.idempotency_key
+        idem = f"arrival-stage:{request_id}" if request_id else None
         return self.apply_action(
             mapped["action"],
             mapped["parameters"],
@@ -1148,23 +1184,52 @@ def register_foundry_bridge(
                 waiter.set()
         return {"delivered": True, "event_id": event_id, "action": body.action}
 
+    def verify_delivery(request, body, object_type, object_id, prop, value):
+        _require_bridge_secret(request, bridge.settings.bridge_secret if bridge else None)
+        settings = bridge.settings
+        if settings.mode != "primary" or not settings.delivery_event_id:
+            raise HTTPException(403, "Foundry field delivery is disabled")
+        live = bridge._resolve_live_object(object_type, object_id)
+        if not live:
+            raise HTTPException(503, "Cannot verify current Foundry object")
+        ref = live.get("ref") or {}
+        if (ref.get("id", live.get("id")) != object_id or ref.get("type", object_type) != object_type
+                or bridge._extract_prop(live, "eventId") != settings.delivery_event_id):
+            raise HTTPException(403, "Foundry delivery scope mismatch")
+        # The triggering action has exactly one revision-checked edit.
+        if (bridge._extract_revision(live) != body.expectedRevision + 1
+                or bridge._extract_prop(live, prop) != value):
+            raise HTTPException(409, "Foundry effect is no longer current")
+        return settings.delivery_event_id, live
+
     @app.post("/internal/foundry-effects/tak-cot")
     def effect_tak_cot(body: TakCotEffectInput, request: Request):
-        _require_bridge_secret(request, bridge.settings.bridge_secret if bridge else None)
-        return {
-            "delivered": True,
-            "tak_configured": tak_transport is not None,
-            "plan_id": body.planId,
-            "stage": body.stage,
-        }
+        event_id, _ = verify_delivery(request, body, "ArrivalPlan", body.planId, "receptionStage", body.stage)
+        if not tak_transport or tak_transport.settings.event_id != event_id:
+            raise HTTPException(503, "TAK not configured for this event")
+        report = {"text": f"ArrivalPlan {body.planId} / {body.stage} / v{body.expectedRevision + 1}"}
+        result = record_delivery(store, tak_transport, event_id, "report", "foundry-" + body.effectId,
+                                 report, "foundry")
+        if result["status"] != "received":
+            raise HTTPException(503, result["status"])
+        return {"effectId": body.effectId, "delivered": True, "evidence": "tak_server_readback",
+                "cot_uid": result["cot_uid"], "received_at": result["received_at"]}
 
     @app.post("/internal/foundry-effects/rns-envelope")
     def effect_rns_envelope(body: RnsEnvelopeEffectInput, request: Request):
-        _require_bridge_secret(request, bridge.settings.bridge_secret if bridge else None)
-        return {
-            "delivered": True,
-            "rns_configured": rns_gateway is not None,
-            "kind": body.kind,
-            "transfer_id": body.transferId,
-            "vehicle_id": body.vehicleId,
-        }
+        event_id, leg = verify_delivery(request, body, "TransferLeg", body.transferId, "vehicleId", body.vehicleId)
+        driver = bridge._extract_prop(leg, "driverId")
+        if not isinstance(driver, str) or not driver or bridge._extract_prop(leg, "dispatchState") not in (
+            "assigned", "acknowledged"
+        ):
+            raise HTTPException(409, "Transfer is not dispatchable")
+        if not rns_gateway:
+            raise HTTPException(503, "RNS gateway unavailable")
+        result = rns_gateway.dispatch_vehicle_change(
+            event_id, driver, body.effectId,
+            {"transferId": body.transferId, "vehicleId": body.vehicleId, "revision": body.expectedRevision + 1},
+        )
+        if result["status"] != "delivered" or not result["ack_received_at"]:
+            raise HTTPException(503, result["status"])
+        return {"effectId": body.effectId, "delivered": True, "evidence": "lxmf_delivery",
+                "envelope_id": result["envelope_id"], "received_at": result["ack_received_at"]}

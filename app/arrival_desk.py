@@ -451,9 +451,6 @@ class ArrivalDesk:
         return {"id": task_id, "version": version}
 
     def confirm(self, event_id, task_id, body, user):
-        if self.foundry_bridge is not None and self.foundry_bridge.settings.mode == "primary":
-            self.foundry_bridge.forward_arrival_stage(event_id, task_id, body, user)
-
         with self.store.connect(write=True) as conn:
             record, plan, row, task = self.load(conn, event_id, task_id, user)
             stages = self.scope(conn, event_id)["arrival_process"]["stages"]
@@ -508,7 +505,11 @@ class ArrivalDesk:
                            "result": result, "proposal_id": None}
                 conn.execute("INSERT INTO receipts(id,event_id,idempotency_key,fingerprint,actor,data) VALUES (?,?,?,?,?,?)",
                              (receipt["id"], event_id, key, fingerprint, user["actor"], dump(receipt)))
-        if self.foundry_bridge is not None and self.foundry_bridge.settings.mode == "shadow":
+            # Foundry tracks the group. Partial player progress remains local.
+            complete = all(body.stage in player["steps"] for player in progress.values())
+            if complete and self.foundry_bridge is not None and self.foundry_bridge.settings.mode == "primary":
+                self.foundry_bridge.forward_arrival_stage(event_id, task_id, body, user)
+        if complete and self.foundry_bridge is not None and self.foundry_bridge.settings.mode == "shadow":
             self.foundry_bridge.forward_arrival_stage(event_id, task_id, body, user)
         return result
 

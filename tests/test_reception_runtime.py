@@ -163,6 +163,10 @@ def test_two_flights_three_crews_and_one_missing_player(tmp_path, monkeypatch):
                 "request_id": key or str(uuid4()),
             })
 
+        from unittest.mock import Mock
+        bridge = Mock()
+        bridge.settings.mode = "primary"
+        monkeypatch.setattr(app.state.reception, "foundry_bridge", bridge)
         progressed = a[1][:2]
         missing = a[1][2]
         assert http.post(a[2] + "/stages", headers=greeter[1], json={
@@ -179,11 +183,13 @@ def test_two_flights_three_crews_and_one_missing_player(tmp_path, monkeypatch):
         assert exception["exception"]["status"] == "open"
         assert stage(a, drivers[0], 3, "boarded", a[1]).status_code == 409
         ok(stage(a, drivers[0], 3, "boarded", progressed))
+        bridge.forward_arrival_stage.assert_not_called()
         for plan, airport_staff, driver in [(b, greeter, drivers[1]), (c, second_greeter, drivers[2])]:
             version = ok(stage(plan, airport_staff, 1, "met", plan[1]))["version"]
             for step in ("boarded", "hotel_handoff", "checked_in"):
                 version = ok(stage(plan, driver, version, step, plan[1]))["version"]
 
+        assert bridge.forward_arrival_stage.call_count == 8
         desk = ok(http.get(ROOT + "/workspace", headers=center[1]))["arrival_desk"]
         cards = {card["id"]: card for card in desk["cards"]}
         assert set(cards) == {a[0], b[0], c[0]}
