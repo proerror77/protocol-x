@@ -264,7 +264,7 @@ const impactParameters = {
 
 export const tocOntologyDocument = {
   id: 'TocOperations',
-  version: '3.2.0',
+  version: '3.3.0',
 
   // ===========================================================================
   // R5 — Shared Properties & Value Types
@@ -534,6 +534,26 @@ export const tocOntologyDocument = {
   // ===========================================================================
   objectTypes: [
     {
+      apiName: 'OperationalResponse', displayName: 'Operational response',
+      description: 'Independent incident, responsibility and outcome for one monitored requirement',
+      primaryKey: 'id', titleProperty: 'measure', interfaces: {},
+      properties: {
+        id: textProp('Response stream identifier'),
+        requirementId: textProp('Bound information requirement'),
+        owner: textProp('Responsible desk'),
+        status: textProp('monitoring, open, acknowledged, resolved or archived'),
+        episode: intProp('Sequence at first detection, or zero'),
+        condition: textProp('Latest verified condition or evidence gap'),
+        measure: textProp('Recommended measure'),
+        outcome: textProp('Monitoring outcome'),
+        evidenceDigest: textProp('Last assessed evidence', false),
+        openedAt: textProp('First detection, empty before detection', false),
+        acknowledgedBy: textProp('Simulated handling seat, empty until accepted', false),
+        acknowledgedAt: textProp('Acceptance time, empty until accepted', false),
+        resolvedAt: textProp('Recovery time, empty without recovery', false),
+      },
+    },
+    {
       apiName: 'RouteImpact', displayName: 'Route impact and response',
       description: 'Versioned impact of a route observation on a shuttle transfer',
       primaryKey: 'id', titleProperty: 'event', interfaces: {},
@@ -544,6 +564,7 @@ export const tocOntologyDocument = {
         provider: textProp('Route source'), meters: intProp('Rounded driving distance, zero if unknown'),
         seconds: intProp('Static driving time, zero if unknown'), plannedAt: dateTimeProp('Planning time', true),
         observedAt: dateTimeProp('Assessment time'), evidence: textProp('Frozen evidence and review references', false),
+        responses: textProp('Frozen concurrent responses at this decision', false),
         digest: textProp('Dependency fingerprint', false), response: textProp('Required response', false),
         severity: textProp('Severity', false), owner: textProp('Responsible desk', false),
         reason: textProp('Evidence supporting the response', false), policy: textProp('Rule revision', false),
@@ -1306,6 +1327,9 @@ export const tocOntologyDocument = {
   // R1 & R2 — LinkTypes (35 total: 32 domain/join/M2M + 3 ProcessLog)
   // ===========================================================================
   linkTypes: [
+    { apiName: 'ResponseRequirement', description: 'Response ownership follows the monitored question',
+      from: { type: 'OperationalResponse', name: 'requirement', cardinality: 'one' },
+      to: { type: 'InformationRequirement', name: 'responses', cardinality: 'many' } },
     { apiName: 'ImpactTransfer', description: 'One transfer may have many route impact records',
       from: { type: 'RouteImpact', name: 'transfer', cardinality: 'one' },
       to: { type: 'TransferLeg', name: 'routeImpacts', cardinality: 'many' } },
@@ -1709,6 +1733,35 @@ export const tocOntologyDocument = {
   // R6 — Actions (Explicit business intent, ObjectRef params, full guards)
   // ===========================================================================
   actionTypes: [
+    {
+      apiName: 'StartOperationalResponse', description: 'Bind one response stream to a requirement',
+      parameters: { type: 'object', additionalProperties: false, required: ['requirement', 'owner'],
+        properties: { requirement: objectRefJsonSchema, owner: { type: 'string', minLength: 1 } } },
+      objectParameters: { requirement: 'InformationRequirement' }, submissionCriteria: [
+        { function: 'RefersTo', arguments: { subject: input('requirement'), property: lit('owner'), actual: input('owner') },
+          message: 'Owner must match the requirement' }],
+      rules: [
+        { op: 'createObject', object: { type: 'OperationalResponse', id: inputPath('requirement','id') },
+          properties: { id: inputPath('requirement','id'), requirementId: inputPath('requirement','id'),
+            owner: input('owner'), status: lit('monitoring'), episode: lit(0),
+            condition: lit('pending'), measure: lit('等待首次评估'), outcome: lit('pending') } },
+        { op: 'addLink', link: 'ResponseRequirement',
+          from: { type: 'OperationalResponse', id: inputPath('requirement','id') },
+          to: { type: 'InformationRequirement', id: inputPath('requirement','id') } },
+      ],
+      result: { type: 'OperationalResponse', id: inputPath('requirement','id') },
+    },
+    {
+      apiName: 'ArchiveOperationalResponse', description: 'Archive a response after monitoring ends',
+      parameters: { type: 'object', additionalProperties: false, required: ['response','expectedRevision'],
+        properties: { response: objectRefJsonSchema, expectedRevision: { type: 'integer', minimum: 1 } } },
+      objectParameters: { response: 'OperationalResponse' }, submissionCriteria: [
+        { function: 'RefersTo', arguments: { subject: input('response'), property: lit('condition'), actual: lit('closed') },
+          message: 'Close monitoring before archival' }],
+      rules: [{ op: 'editObject', object: input('response'), expectedRevision: input('expectedRevision'),
+        properties: { status: lit('archived') } }],
+      result: { type: 'OperationalResponse', id: inputPath('response','id') },
+    },
     {
       apiName: 'RegisterShuttleRoute', description: 'Register a versioned route for an affected transfer',
       parameters: { type: 'object', additionalProperties: false,

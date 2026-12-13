@@ -20,7 +20,7 @@
 ```sh
 export TOC_STORM_ENGINE=/absolute/path/to/MDN-Foundry
 export EIGOS_SOLUTION_MANIFEST="$PWD/foundry/manifest.json"
-export EIGOS_PG_SCHEMA=eigos_toc_impact
+export EIGOS_PG_SCHEMA=eigos_toc_response
 docker run --rm -d --name toc-storm-test -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=synthetic-only postgres:17-alpine
 export TOC_STORM_DB="postgresql://postgres:synthetic-only@$(docker port toc-storm-test 5432/tcp)/postgres"
 (
@@ -40,9 +40,9 @@ python run.py --port 8386 --db /tmp/toc-storm-test.db
 
 SQLite 保存演练历史，MDN 保存信息需求和方案，两边不具备分布式事务。MDN 超时或写入中断后应先核对原 run、Scenario 和 TransferLeg，避免重复操作。演练使用固定规则和手动注入观测。未做广域断网、多站点故障、真实路况、容量或连续值班验收。
 
-## 3.2.0 路线影响与处置
+## 路线影响与处置
 
-独立演练使用 eigos_toc_impact 与 SQLite 的 .impact 文件。不要在仍运行 3.1.0 的 eigos_toc_storm 中覆盖发布。接入地图需同时包含 #36 的路线入口，配置本机 OPS_HK_OSRM_PORT 并使用对应香港路网。入口只在本机演练调度员选中有效路线时开放。地图发送两处坐标和所选候选摘要，服务端重算并核对摘要。路线变化返回 409。每次显式进入都会创建独立合成 TransferLeg，不修改实际接送任务。
+独立演练使用 eigos_toc_response 与 SQLite 的 .responses 文件。不要在仍运行 3.1.0 的 eigos_toc_storm 中覆盖发布。接入地图需同时包含 #36 的路线入口，配置本机 OPS_HK_OSRM_PORT 并使用对应香港路网。入口只在本机演练调度员选中有效路线时开放。地图发送两处坐标和所选候选摘要，服务端重算并核对摘要。路线变化返回 409。每次显式进入都会创建独立合成 TransferLeg，不修改实际接送任务。
 
 RegisterShuttleRoute 建立起始记录和 ImpactTransfer 链接。每次观测、审阅、接管或回执使用同一 run 的递增序号调用 RecordRouteImpact。MDN 编辑函数 EvaluateRouteImpact 在事务内核对四项信息需求的版本、证据摘要、来源和任务，归档旧记录，写入新 RouteImpact 并关联原任务。记录含路线指纹、静态车程、触发事件、阶段、责任席、处置及规则版本。evidence 中保留观测、核实请求、候选、命令、审阅与回执。原始折线仅保存在本地演练库。
 
@@ -57,9 +57,39 @@ RegisterShuttleRoute 建立起始记录和 ImpactTransfer 链接。每次观测�
 SELECT o.id, o.properties->>'event' AS trigger_event, o.properties->>'response' AS response,
        o.properties->>'owner' AS desk, o.properties->>'status' AS status,
        (o.properties->>'evidence')::jsonb #>> '{detour,clearance}' AS clearance_m
-FROM eigos_toc_impact.objects o
-JOIN eigos_toc_impact.links l ON l.from_id=o.id AND l.type='ImpactTransfer'
+FROM eigos_toc_response.objects o
+JOIN eigos_toc_response.links l ON l.from_id=o.id AND l.type='ImpactTransfer'
   AND l.projection=o.projection AND l.owner=o.owner
 WHERE o.type='RouteImpact' AND l.to_id='exercise-' || :'run'
 ORDER BY (o.properties->>'sequence')::int;
 ```
+
+## 3.3.0 并发异常和交接
+
+3.3.0 以新的隔离库 eigos_toc_response 和 .responses 文件运行。原 3.2.0 的 eigos_toc_impact 和 .impact 文件须成对保留，用原版本回放。不要将旧演练直接指向新库。
+
+每个 InformationRequirement 对应一个 OperationalResponse，通过 ResponseRequirement 关联，再由 RequirementTransfer 关联到 TransferLeg。RecordRouteImpact 在同一事务内评估四项证据，更新变化的处置对象并将当时的全部状态保存到 RouteImpact.responses。总览仅展示最优先的措施，处置区同时展示各责任席的在办事项。
+
+| 事件 | 责任席与措施 | 结束依据 |
+| --- | --- | --- |
+| 路口断流、冲突、封闭 | 交通席核实或查找绕行，不能证明候选避开模拟封闭区时暂停 | 有效通行观测 |
+| 车辆失联 | 车队席联系司机并核对位置 | 恢复有效定位 |
+| 台风影响扩大 | 气象席复核接驳窗口 | 观测回到演练基线 |
+| 航班延误 | 到港席复核接机时间 | 新的准时观测 |
+
+处置跟进绑定来源、异常首次出现的序号、当前席位及演练版本。重复异常使用新序号，旧回执无法确认。接手只表明正在跟进。过期和失联不会标为恢复。演练结束时仍在跟进的异常归档为 unresolved。审批与模拟下发前再次比对 MDN 保存的选择、原审阅、四项需求版本以及接驳任务实际版本，回放不会触发处置。
+
+运行 `python3 scripts/check_responses.py 8426` 覆盖并发、接手、部分恢复、复发、拒绝旧回执、归档及回放。可用演练地址中的 run 参数独立查询对应记录。
+
+```sql
+SELECT r.id, r.properties->>'owner' AS desk, r.properties->>'episode' AS episode,
+       r.properties->>'outcome' AS outcome, r.properties->>'resolvedAt' AS recovered
+FROM eigos_toc_response.objects r
+JOIN eigos_toc_response.links l ON l.from_id=r.id AND l.type='ResponseRequirement'
+  AND l.owner=r.owner AND l.projection=r.projection
+JOIN eigos_toc_response.objects q ON q.id=l.to_id AND q.type='InformationRequirement'
+  AND q.owner=r.owner AND q.projection=r.projection
+WHERE r.type='OperationalResponse' AND q.properties->>'transferId'='exercise-' || :'run';
+```
+
+验收用两个演练身份和合成观测，席位由同一演练者切换。实际责任人认证、向第三方通知、实况采集、真实车辆处置均未开启。仅覆盖当前接驳任务的四类需求。

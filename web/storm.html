@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>机场接驳 · 台风演练</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="storm.css">
+  <link rel="stylesheet" href="storm.css?v=response-1">
   <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script type="module" src="storm.js?v=impact-1"></script>
+  <script type="module" src="storm.js?v=response-1"></script>
 </head>
 <body>
 <header><a href="/" title="返回共同态势">← TOC</a><h1>香港接驳</h1><b>合成演练</b><span id="runtime">无现场发送</span><button id="start">新建演练</button></header>
@@ -19,6 +19,7 @@
     <div id="inject" hidden>
       <h3>模拟观测变化</h3>
       <div class="buttons"><button data-op="storm">台风升级</button><button data-op="delay">航班延误</button>
+      <button data-op="calm">台风减弱</button><button data-op="ontime">航班恢复</button>
       <button data-op="outage">路口断流</button><button data-op="blocked">道路封闭</button><button data-op="verify">核实恢复通行</button>
       <button data-op="conflict">报告冲突</button><button data-op="offline">车辆失联</button>
       <button data-op="advance">推进 6 分钟</button><button data-op="refresh">重采在线源</button></div>
@@ -28,6 +29,10 @@
     <div class="bar"><h2>接驳路线</h2><strong id="risk">等待演练</strong><span>示意 · 香港时间</span></div>
     <div id="map"></div>
     <div class="legend"><i></i>原线<i id="alt-icon"></i><span id="alt-label">备用线</span><span id="road"></span></div>
+    <section class="responses">
+      <div class="bar"><h2>处置与结果</h2><span id="response-count"></span></div>
+      <div id="responses" aria-live="polite"></div>
+    </section>
     <div class="timeline">
       <div class="bar"><h2 id="mode">事件回放</h2><button id="latest" disabled>返回最新</button></div>
       <input id="cursor" type="range" aria-label="回放时间轴" min="0" max="0" value="0" disabled>

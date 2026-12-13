@@ -75,6 +75,56 @@ async function postEdgeBridge(path, payload, context, evidence) {
 
 import { createHash } from 'node:crypto';
 
+// Each question has a stable stream. Only fresh, affirmative evidence clears an incident.
+function conditionFor(key, fact, gap, hold) {
+  if (gap) {
+    if (key === 'vehicle' && gap === 'missing') return ['offline', '联系司机，核实车辆位置和可用性'];
+    if (gap === 'conflict') return [gap, '比对冲突报告，请现场复核'];
+    return [gap, gap === 'expired' ? '重新采集已过期的观测' : '补充现场核实记录'];
+  }
+  if (key === 'road' && fact === 'blocked') return hold
+    ? ['hold', '暂停提交，人工核实可行道路'] : ['blocked', '排除原线，核实绕行候选'];
+  if (key === 'weather' && fact === 'severe') return ['severe', '复核台风影响及出发窗口'];
+  if (key === 'flight' && fact > 0) return ['delay', '按航班延误重新核对接机时间'];
+  const normal = { road: 'open', weather: 'watch', vehicle: 'available', flight: 0 };
+  if (fact !== normal[key]) throw new Error('Unsupported observation value');
+  return ['normal', '持续监测'];
+}
+
+export function responseState(previous, current) {
+  const { key, condition, measure, owner, sequence, observedAt, evidenceDigest, phase, acceptance } = current;
+  const active = ['open','acknowledged'].includes(previous.status);
+  const base = {
+    owner, evidenceDigest, episode: previous.episode, openedAt: previous.openedAt || '',
+    acknowledgedBy: previous.acknowledgedBy || '', acknowledgedAt: previous.acknowledgedAt || '',
+    resolvedAt: previous.resolvedAt || '',
+  };
+  if (phase === 'closed' || phase === 'completed') {
+    return { ...base, condition: 'closed', status: 'archived', measure: previous.measure,
+      outcome: active ? 'unresolved' : previous.outcome };
+  }
+  if (condition === 'normal') {
+    if (acceptance) throw new Error('No active response');
+    if (active || previous.status === 'resolved') {
+      return { ...base, condition, status: 'resolved', measure: '已核实恢复，保留原处置记录',
+        resolvedAt: previous.resolvedAt || observedAt, outcome: 'recovered' };
+    }
+    return { ...base, condition, measure, status: 'monitoring', outcome: 'normal' };
+  }
+  const same = active && previous.condition === condition;
+  if (acceptance) {
+    if (!same || previous.status !== 'open' || acceptance.key !== key || acceptance.episode !== previous.episode
+        || previous.evidenceDigest !== evidenceDigest || !['A','B'].includes(acceptance.seat)) {
+      throw new Error('Stale response acknowledgement');
+    }
+    return { ...base, condition, measure, status: 'acknowledged', acknowledgedBy: acceptance.seat,
+      acknowledgedAt: observedAt, outcome: 'pending' };
+  }
+  if (same) return { ...base, condition, measure, status: previous.status, outcome: 'pending' };
+  return { ...base, condition, measure, status: 'open', episode: sequence, openedAt: observedAt,
+    acknowledgedBy: '', acknowledgedAt: '', resolvedAt: '', outcome: 'pending' };
+}
+
 // Called under the Action's write lock. The caller cannot specify a response.
 function evaluateRouteImpact(input, context) {
   const { impact, expectedRevision, sequence, event, phase, observedAt, evidence, digest } = input;
@@ -93,6 +143,12 @@ function evaluateRouteImpact(input, context) {
     }
     const snapshot = JSON.parse(evidence);
     const missing = [];
+    const tracks = [];
+    const request = snapshot.acceptance;
+    if (request && (request.seat !== snapshot.seat || !['road','vehicle','weather','flight'].includes(request.key)
+        || ['closed','completed'].includes(phase))) throw new Error('Invalid response acknowledgement');
+    const hold = p.provider === 'OSRM' && !(snapshot.detour?.clearance >= 200 &&
+      snapshot.detour?.radius === 200 && /^[a-f0-9]{64}$/.test(snapshot.detour.digest));
     const facts = snapshot.observations;
     for (const key of ['road', 'vehicle', 'weather', 'flight']) {
       const saved = await graph.read({ type: 'InformationRequirement', id: run + key });
@@ -103,9 +159,23 @@ function evaluateRouteImpact(input, context) {
           snapshot.versions[key] !== saved.revision || ![requirement.source,requirement.fallback].includes(source)) {
         throw new Error('Stale or unrelated requirement: ' + key);
       }
-      if (requirement.status !== 'satisfied' || Date.parse(requirement.validUntil) <= Date.parse(observedAt)) {
-        missing.push(requirement.owner);
+      const gap = requirement.status !== 'satisfied' ? requirement.status
+        : Date.parse(requirement.validUntil) > Date.parse(observedAt) ? null : 'expired';
+      if (gap) missing.push(requirement.owner);
+      const ref = { type: 'OperationalResponse', id: run + key };
+      const record = await graph.read(ref);
+      if (record.properties.requirementId !== ref.id || record.properties.owner !== requirement.owner) {
+        throw new Error('Unrelated response stream');
       }
+      const [condition, measure] = conditionFor(key, value, gap, hold);
+      const fields = responseState(record.properties, {
+        key, condition, measure, sequence, observedAt, phase, owner: requirement.owner,
+        evidenceDigest: hash, acceptance: request?.key === key ? request : null,
+      });
+      if (Object.entries(fields).some(([name, field]) => record.properties[name] !== field)) {
+        await graph.edit(ref, record.revision, fields);
+      }
+      tracks.push({ key, ...fields });
     }
     const blocked = facts.road.value === 'blocked';
     const excludePrimary = blocked || facts.road.value !== 'open' || missing.length > 0;
@@ -116,8 +186,7 @@ function evaluateRouteImpact(input, context) {
       response = 'confirm_stop'; severity = 'critical'; owner = '车队席'; reason = '等待与停止指令匹配的现场回执';
     } else if (missing.length) {
       response = 'verify'; severity = 'unknown'; owner = missing.join('、'); reason = '信息缺失、冲突或过期，暂停方案提交';
-    } else if (blocked && p.provider === 'OSRM' && !(snapshot.detour?.clearance >= 200 &&
-        snapshot.detour?.radius === 200 && /^[a-f0-9]{64}$/.test(snapshot.detour.digest))) {
+    } else if (blocked && hold) {
       response = 'hold'; severity = 'critical'; owner = '交通席'; reason = '未找到避开模拟封闭区的候选，暂停提交并人工核实';
     } else if (blocked) {
       response = 'reroute'; severity = 'critical'; owner = '交通席'; reason = '原线封闭，排除原线并核实绕行条件';
@@ -132,7 +201,7 @@ function evaluateRouteImpact(input, context) {
     await graph.create(next, {
       id: next.id, transferId: transfer.id, sequence, event, phase, observedAt, evidence, digest,
       provider: p.provider, routeDigest: p.routeDigest, meters: p.meters, seconds: p.seconds, plannedAt: p.plannedAt,
-      policy: 'hk-shuttle-v1', response, severity, owner, reason, excludePrimary,
+      responses: JSON.stringify(tracks), policy: 'hk-shuttle-v2', response, severity, owner, reason, excludePrimary,
       needsVerification: missing.length > 0, status: phase === 'closed' ? 'archived' : 'active',
     });
     await graph.link({ type: 'ImpactTransfer', from: next, to: transfer });

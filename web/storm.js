@@ -57,6 +57,36 @@ function action(label, op, choice) {
   button.onclick = () => request(op, choice);
   return button;
 }
+function renderResponses(row, frozen) {
+  const list = $('responses');
+  const tracks = (row.impact?.responses || []).filter(t => t.episode > 0);
+  const labels = { open: '待跟进', acknowledged: '已接手', resolved: '已恢复', archived: '已归档' };
+  const count = status => tracks.filter(t => t.status === status).length;
+  const unresolved = tracks.filter(t => t.outcome === 'unresolved').length;
+  $('response-count').textContent = row.phase === 'closed' || row.phase === 'completed'
+    ? `已恢复 ${tracks.filter(t => t.outcome === 'recovered').length} · 未解决 ${unresolved}`
+    : `待跟进 ${count('open')} · 已接手 ${count('acknowledged')} · 已恢复 ${count('resolved')}`;
+  list.replaceChildren();
+  if (!tracks.length) list.append(text('small', '当前无异常记录'));
+  for (const t of tracks) {
+    const card = document.createElement('article');
+    card.dataset.source = t.key;
+    card.dataset.status = t.status;
+    const stateLabel = t.outcome === 'unresolved' ? '未解决 · 已归档'
+      : t.outcome === 'recovered' ? '已恢复' : labels[t.status];
+    const title = text('strong', t.owner + ' · ' + stateLabel);
+    const badge = text('small', '#' + t.episode + ' · ' + time(Date.parse(t.openedAt) / 1000));
+    card.append(title, text('div', t.measure), badge);
+    if (t.acknowledgedBy) card.append(text('small', t.acknowledgedBy + ' 席接手 ' + time(Date.parse(t.acknowledgedAt) / 1000)));
+    if (t.resolvedAt) card.append(text('small', '恢复观测 ' + time(Date.parse(t.resolvedAt) / 1000)));
+    if (!frozen && t.status === 'open') {
+      const accept = text('button', '确认跟进');
+      accept.onclick = () => request('accept', undefined, t);
+      card.append(accept);
+    }
+    list.append(card);
+  }
+}
 function show() {
   if (!state) return;
   const history = state.history;
@@ -88,6 +118,7 @@ function show() {
   $('takeover').textContent = (row.seat === 'A' ? 'B' : 'A') + ' 席接管';
   $('finish').hidden = frozen || ['sent','stop_requested'].includes(row.phase);
   renderRoute?.(state, row);
+  renderResponses(row, frozen);
   const impact = row.impact;
   const box = $('impact');
   box.hidden = !impact;
@@ -156,7 +187,7 @@ function replay(i) {
   $('notice').textContent = i === null ? '已返回当前演练。' : '只读历史 · 回放不会发送指令或重新执行操作。';
   show();
 }
-async function request(op, choice) {
+async function request(op, choice, track) {
   if (busy || index !== null) return;
   busy = true;
   let redraw = false;
@@ -166,7 +197,7 @@ async function request(op, choice) {
   try {
     const create = op === 'new';
     const payload = !op || create ? null : {
-      op, choice, revision: state.revision, command: state.command, snapshot: state.review?.snapshot,
+      op, choice, source: track?.key, episode: track?.episode, revision: state.revision, command: state.command, snapshot: state.review?.snapshot,
       seat: op === 'takeover' ? (state.seat === 'A' ? 'B' : 'A') : state.seat,
     };
     const res = await fetch('/api/drills/storm' + (create ? '' : '/' + encodeURIComponent(run)), {
@@ -185,6 +216,7 @@ async function request(op, choice) {
     if (state) {
       $('decision').replaceChildren(text('em', '状态待重新核实，请刷新页面。'));
       $('options').replaceChildren();
+      renderResponses(state, true);
       $('inject').hidden = $('takeover').hidden = $('finish').hidden = true;
     }
   } finally {

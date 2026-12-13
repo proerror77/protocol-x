@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "TocOperations",
-  "version": "3.2.0",
-  "digest": "b6aa73cbaa6411ba8e305285d95434a3fead3e5a7eca56dd9c65438a54d39fd6",
+  "version": "3.3.0",
+  "digest": "ac81319aae1a163706d78ad5533dbe7e9fe99f46e43717713da3be579d6e4240",
   "document": {
     "id": "TocOperations",
-    "version": "3.2.0",
+    "version": "3.3.0",
     "sharedProperties": [
       {
         "apiName": "eventId",
@@ -728,6 +728,108 @@
     ],
     "objectTypes": [
       {
+        "apiName": "OperationalResponse",
+        "displayName": "Operational response",
+        "description": "Independent incident, responsibility and outcome for one monitored requirement",
+        "primaryKey": "id",
+        "titleProperty": "measure",
+        "interfaces": {},
+        "properties": {
+          "id": {
+            "description": "Response stream identifier",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "requirementId": {
+            "description": "Bound information requirement",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "owner": {
+            "description": "Responsible desk",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "status": {
+            "description": "monitoring, open, acknowledged, resolved or archived",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "episode": {
+            "description": "Sequence at first detection, or zero",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "condition": {
+            "description": "Latest verified condition or evidence gap",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "measure": {
+            "description": "Recommended measure",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "outcome": {
+            "description": "Monitoring outcome",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "evidenceDigest": {
+            "description": "Last assessed evidence",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "openedAt": {
+            "description": "First detection, empty before detection",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "acknowledgedBy": {
+            "description": "Simulated handling seat, empty until accepted",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "acknowledgedAt": {
+            "description": "Acceptance time, empty until accepted",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "resolvedAt": {
+            "description": "Recovery time, empty without recovery",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        }
+      },
+      {
         "apiName": "RouteImpact",
         "displayName": "Route impact and response",
         "description": "Versioned impact of a route observation on a shuttle transfer",
@@ -826,6 +928,13 @@
           },
           "evidence": {
             "description": "Frozen evidence and review references",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "responses": {
+            "description": "Frozen concurrent responses at this decision",
             "schema": {
               "type": "string"
             },
@@ -3609,6 +3718,20 @@
     ],
     "linkTypes": [
       {
+        "apiName": "ResponseRequirement",
+        "description": "Response ownership follows the monitored question",
+        "from": {
+          "type": "OperationalResponse",
+          "name": "requirement",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "InformationRequirement",
+          "name": "responses",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "ImpactTransfer",
         "description": "One transfer may have many route impact records",
         "from": {
@@ -4731,6 +4854,220 @@
       }
     ],
     "actionTypes": [
+      {
+        "apiName": "StartOperationalResponse",
+        "description": "Bind one response stream to a requirement",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "requirement",
+            "owner"
+          ],
+          "properties": {
+            "requirement": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "owner": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "objectParameters": {
+          "requirement": "InformationRequirement"
+        },
+        "submissionCriteria": [
+          {
+            "function": "RefersTo",
+            "arguments": {
+              "subject": {
+                "parameter": "requirement"
+              },
+              "property": {
+                "literal": "owner"
+              },
+              "actual": {
+                "parameter": "owner"
+              }
+            },
+            "message": "Owner must match the requirement"
+          }
+        ],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "OperationalResponse",
+              "id": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              },
+              "requirementId": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              },
+              "owner": {
+                "parameter": "owner"
+              },
+              "status": {
+                "literal": "monitoring"
+              },
+              "episode": {
+                "literal": 0
+              },
+              "condition": {
+                "literal": "pending"
+              },
+              "measure": {
+                "literal": "等待首次评估"
+              },
+              "outcome": {
+                "literal": "pending"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "ResponseRequirement",
+            "from": {
+              "type": "OperationalResponse",
+              "id": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "to": {
+              "type": "InformationRequirement",
+              "id": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "OperationalResponse",
+          "id": {
+            "parameter": "requirement",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "ArchiveOperationalResponse",
+        "description": "Archive a response after monitoring ends",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "response",
+            "expectedRevision"
+          ],
+          "properties": {
+            "response": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "objectParameters": {
+          "response": "OperationalResponse"
+        },
+        "submissionCriteria": [
+          {
+            "function": "RefersTo",
+            "arguments": {
+              "subject": {
+                "parameter": "response"
+              },
+              "property": {
+                "literal": "condition"
+              },
+              "actual": {
+                "literal": "closed"
+              }
+            },
+            "message": "Close monitoring before archival"
+          }
+        ],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "response"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "properties": {
+              "status": {
+                "literal": "archived"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "OperationalResponse",
+          "id": {
+            "parameter": "response",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
       {
         "apiName": "RegisterShuttleRoute",
         "description": "Register a versioned route for an affected transfer",

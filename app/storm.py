@@ -34,6 +34,8 @@ CHANGES = {
     "conflict": ("road", "conflict", "现场与摄像头报告冲突"),
     "blocked": ("road", "blocked", "现场核实道路封闭"),
     "storm": ("weather", "severe", "台风影响扩大"),
+    "calm": ("weather", "watch", "台风影响减弱"),
+    "ontime": ("flight", 0, "航班恢复准时"),
     "delay": ("flight", 45, "航班延误 45 分钟"),
     "offline": ("vehicle", None, "车辆失联"),
     "online": ("vehicle", "available", "车辆恢复定位"),
@@ -75,20 +77,22 @@ def route_snapshot(selection, now):
 
 
 class Command(StrictModel):
-    op: Literal["outage", "verify", "conflict", "blocked", "storm", "delay", "offline", "online", "refresh",
+    op: Literal["accept", "calm", "ontime", "outage", "verify", "conflict", "blocked", "storm", "delay", "offline", "online", "refresh",
                 "advance", "stage", "approve", "takeover", "dispatch", "ack", "stop", "stopped", "finish"]
     revision: int = Field(ge=1, strict=True)
     seat: Literal["A", "B"]
     choice: Literal["wait", "detour", "reserve"] | None = None
     command: str | None = None
     snapshot: str | None = None
+    source: Literal["road", "vehicle", "weather", "flight"] | None = None
+    episode: int | None = Field(default=None, ge=1, strict=True)
 
 
 def engine(payload):
     """Use a test-only source checkout with an isolated, loopback PostgreSQL schema."""
     root = Path(os.environ["TOC_STORM_ENGINE"]).resolve()
     env = {"PATH": os.environ["PATH"], "DATABASE_URL": os.environ["TOC_STORM_DB"],
-           "EIGOS_PG_SCHEMA": "eigos_toc_impact", "EIGOS_SOLUTION_MANIFEST": str(ROOT / "foundry/manifest.json")}
+           "EIGOS_PG_SCHEMA": "eigos_toc_response", "EIGOS_SOLUTION_MANIFEST": str(ROOT / "foundry/manifest.json")}
     try:
         result = subprocess.run(["node", "--import", "tsx", str(ROOT / "foundry/scripts/storm-runtime.mjs")],
                                 cwd=root, env=env, input=dump(payload), text=True, capture_output=True,
@@ -170,7 +174,7 @@ def assess(state, now):
     if state["checks"] or state["phase"] == "closed":
         state["risk"] = "信息不足" if state["checks"] else "已结束"
         return changed
-    state["risk"] = "高" if severe or blocked else "中"
+    state["risk"] = "高" if severe or blocked or facts["flight"]["value"] else "中"
     for (key, title, _, drive, cost), pickup in zip(routes, departures):
         feasible = pickup > now and (not blocked or key == "detour")
         seconds = drive * 60
@@ -192,6 +196,7 @@ def queue_record(state, now, title):
         "observations", "seat", "epoch", "review", "command", "receipt", "choice", "options", "checks")}
     evidence["versions"] = {item["id"]: item["revision"] for item in state["mdn"]}
     evidence["synthetic"] = True
+    evidence["acceptance"] = state.pop("acceptance", None)
     if state["detour"]:
         evidence["detour"] = {k: v for k, v in state["detour"].items() if k != "coordinates"}
     state["pending"] = dict(sequence=state["revision"], event=title, phase=state["phase"],
@@ -245,6 +250,12 @@ def mutate(state, cmd, now):
         return "席位接管"
     if cmd.seat != state["seat"]:
         raise HTTPException(403, "当前席位没有执行权")
+    if op == "accept":
+        track = next((item for item in state["impact"]["responses"] if item["key"] == cmd.source), None)
+        if not track or track["status"] != "open" or cmd.episode != track["episode"]:
+            raise HTTPException(409, "处置已更新，请确认最新事件")
+        state["acceptance"] = {"key": cmd.source, "episode": cmd.episode, "seat": cmd.seat}
+        return f"{cmd.seat} 席确认跟进 · {track['owner']}"
     if op in CHANGES or op == "refresh":
         if op == "refresh":
             for key, fact in state["observations"].items():
@@ -301,7 +312,7 @@ def mutate(state, cmd, now):
 def register_storm(app, store, identity, pilot):
     if pilot or is_postgres(store.path) or not os.getenv("TOC_STORM_ENGINE") or not os.getenv("TOC_STORM_DB"):
         return
-    path = store.path + ".impact"
+    path = store.path + ".responses"
     with connect(path, write=True) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS storm_runs(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
 
