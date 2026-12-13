@@ -27,7 +27,7 @@ const imagery = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imag
 const gray = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
 const credit = '© Esri, Maxar, Earthstar Geographics, GIS User Community';
 
-export async function openTerrain(host, { center, zoom, signal, onError, onPick }) {
+export async function openTerrain(host, { center, zoom, signal, onError, onPick, onSelect }) {
   ready ??= resources().catch(e => { ready = null; throw e; });
   const { C, hk } = await ready;
   signal.throwIfAborted();
@@ -138,7 +138,8 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick 
   }
   function fit(line) {
     const sphere = C.BoundingSphere.fromPoints(line.map(([lat,lon]) => C.Cartesian3.fromDegrees(lon,lat)));
-    camera.viewBoundingSphere(sphere, new C.HeadingPitchRange(0,-1.05,Math.max(1800, sphere.radius*3)));
+    const portrait = Math.max(1, globe.clientHeight / Math.max(1, globe.clientWidth));
+    camera.viewBoundingSphere(sphere, new C.HeadingPitchRange(0,-1.05,Math.max(1800, sphere.radius*3*portrait)));
     camera.lookAtTransform(C.Matrix4.IDENTITY);
     scene.requestRender();
   }
@@ -295,6 +296,7 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick 
     if (!point || onPick?.(point)) return;
     const item = scene.pick(position)?.id?.item;
     if (!drawing && item) {
+      if (onSelect?.(item)) return;
       reading++;
       chart.hidden = true;
       info('reading').textContent = item.callsign;
@@ -357,5 +359,11 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick 
     scene.requestRender();
   };
   focus(...center,zoom);
-  return { focus, update, view, setRoute, fit };
+  function zoomBy(direction) {
+    const step = Math.max(100, camera.positionCartographic.height * 0.45);
+    if (direction > 0) camera.zoomIn(step);
+    else camera.zoomOut(step);
+    scene.requestRender();
+  }
+  return { focus, update, view, setRoute, fit, zoomBy };
 }

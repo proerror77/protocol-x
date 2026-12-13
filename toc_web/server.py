@@ -1,0 +1,180 @@
+"""Loopback-only read model for the installed synthetic TOC solution."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+from urllib.request import ProxyHandler, Request, build_opener
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from app.opensky import OpenSky
+from app.route_planner import RouteInput, plan_route
+from app.travel_actions import NoRedirect
+
+ROOT = Path(__file__).resolve().parents[1]
+EVENT = 'hk-exercise'
+GATEWAY = 'http://127.0.0.1:18480'
+FIELDS = {
+    'TransferLeg': 'title eventId driverId vehicleId passengers originSiteId destinationSiteId dispatchState pickupAt',
+    'Site': 'name latitude longitude kind',
+    'Vehicle': 'callsign readiness seats',
+    'EventMembership': 'personId role callsign suspended',
+    'TakObservation': 'cotUid category callsign observedAt staleAt latitude longitude sourceSystem personId',
+    'TransferLegDispatchStateLog': 'timestamp newState action',
+    'FieldReceipt': 'status receivedAt taskRevision',
+    'InformationRequirement': 'question owner status deadline',
+    'TransferDecision': 'name state approvedAt outcome',
+}
+
+
+def read(url, token=None, payload=None):
+    headers = {'Accept': 'application/json'}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    if payload:
+        headers['Content-Type'] = 'application/json'
+    req = Request(url, headers=headers, data=json.dumps(payload).encode() if payload else None)
+    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=4) as response:
+        return json.loads(response.read(4_000_000))
+
+
+def query(kind, **filters):
+    fields = FIELDS[kind].split()
+    args = dict(type=kind, limit=50, select=fields, **filters)
+    data = read(GATEWAY + '/ontology/query', os.environ['EIGOS_DEV_TOKEN'],
+                {'ontology': 'TocOperations', 'query': args})
+    if data.get('cursor'):
+        raise ValueError('Exercise capacity exceeded')
+    return [dict(id=obj['ref']['id'], revision=obj['revision'],
+                 **{key: obj['properties'][key] for key in fields if key in obj['properties']})
+            for obj in data['items']]
+
+
+def snapshot():
+    release = read(GATEWAY + '/health')['ontologyRelease']
+    if release != os.environ['TOC_EXERCISE_RELEASE']:
+        raise ValueError('Unexpected installation')
+    tasks = query('TransferLeg', where={'eventId': EVENT})
+    sites, vehicles = {}, {}
+    for task in tasks:
+        for key in ('originSiteId', 'destinationSiteId'):
+            site = task.get(key)
+            if site and site not in sites:
+                for item in query('Site', where={'id': site}):
+                    sites[item['id']] = item
+        vehicle = task.get('vehicleId')
+        if vehicle and vehicle not in vehicles:
+            for item in query('Vehicle', where={'id': vehicle}):
+                vehicles[item['id']] = item
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        members = pool.submit(query, 'EventMembership', where={'eventId': EVENT})
+        positions = pool.submit(query, 'TakObservation', where={'eventId': EVENT})
+        for task in tasks:
+            key = task['id']
+            log = pool.submit(query, 'TransferLegDispatchStateLog', where={'processId': key})
+            receipts = pool.submit(query, 'FieldReceipt', where={'transferId': key})
+            requirements = pool.submit(query, 'InformationRequirement', where={'transferId': key})
+            decisions = pool.submit(query, 'TransferDecision',
+                                    **{'from': {'object': {'type':'TransferLeg','id':key},'link':'decisions'}})
+            task.update(log=log.result(), receipts=receipts.result(), requirements=requirements.result(),
+                        decisions=decisions.result())
+    for task in tasks:
+        for decision in task['decisions']:
+            outcome = decision.get('outcome')
+            if outcome:
+                metrics = outcome.get('actualMetrics') or {}
+                decision['outcome'] = {
+                    'lesson': outcome.get('lesson'), 'reviewedAt': outcome.get('reviewedAt'),
+                    'actualMetrics': {key: metrics[key] for key in ('expectedMinutes', 'actualMinutes', 'deltaMinutes')
+                                      if key in metrics} or None,
+                }
+    if read(GATEWAY + '/health')['ontologyRelease'] != release:
+        raise ValueError('Release changed')
+    return dict(release=release, event=EVENT, tasks=tasks, sites=list(sites.values()), vehicles=list(vehicles.values()),
+                members=members.result(), observations=positions.result(), captured=datetime.now(timezone.utc).isoformat())
+
+
+def tak_feed():
+    # A separate connector may be absent. A reachable API does not prove a live OTS link.
+    port = os.environ.get('TOC_EXERCISE_TAK_PORT', '')
+    if not port.isdecimal() or not 1024 <= int(port) <= 65535:
+        return {'state': 'disabled', 'entities': []}
+    try:
+        body = read(f'http://127.0.0.1:{port}/api/events/{EVENT}/tak/map-state')
+        if body.get('configured') is not True:
+            return {'state': 'unconfigured', 'entities': []}
+        rows = [{k: item.get(k) for k in ('uid','callsign','latitude','longitude','time','stale','layer')}
+                for item in body['entities'] if item.get('source') == 'inbound_cot' and item.get('layer') == 'friendly_pli']
+        return {'state': 'configured', 'entities': rows}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {'state': 'unavailable', 'entities': []}
+
+
+def create_app():
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'])
+
+    @app.middleware('http')
+    async def local_only(request, next_call):
+        if request.client.host not in ('127.0.0.1', '::1', 'testclient') or request.headers.get('sec-fetch-site') == 'cross-site':
+            from fastapi.responses import Response
+            return Response(status_code=403)
+        response = await next_call(request)
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['X-Frame-Options'] = 'DENY'
+        if request.url.path.startswith('/api/'):
+            response.headers['Cache-Control'] = 'private, no-store'
+        return response
+
+    @app.get('/api/situation')
+    def situation():
+        try:
+            return snapshot()
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            raise HTTPException(503, 'Foundry 数据不可用，请检查隔离环境') from None
+
+    sky = OpenSky()
+
+    @app.get('/api/opensky')
+    def aircraft():
+        return sky.read(EVENT)
+
+    app.get('/api/tak')(tak_feed)
+    app.post('/api/route')(plan)
+
+    @app.get('/')
+    def home():
+        return FileResponse(ROOT / 'toc_web/index.html')
+
+    @app.get('/terrain/config')
+    def terrain():
+        return {'hk': (data / 'hk-terrain/index.json').is_file(), 'localEngine': True}
+
+    data = Path(os.environ.get('TOC_GEODATA', ROOT / 'data'))
+    for url, path in [('/terrain/hk','hk-terrain'),('/terrain/cesium','cesium-1.130.0')]:
+        if (data / path).is_dir():
+            app.mount(url, StaticFiles(directory=data / path))
+    app.mount('/lib', StaticFiles(directory=ROOT / 'data/package/dist'))
+    @app.get('/maps/{asset}')
+    def maps(asset: str):
+        if asset not in ('terrain.js', 'terrain.css', 'elevation.js'):
+            raise HTTPException(404)
+        return FileResponse(ROOT / 'web' / asset)
+
+    app.mount('/ui', StaticFiles(directory=ROOT / 'toc_web/ui'))
+    return app
+
+
+def plan(body: RouteInput):
+    return plan_route(body)
+
+
+if __name__ == '__main__':
+    import uvicorn
+    if not os.environ.get('EIGOS_DEV_TOKEN') or not os.environ.get('TOC_EXERCISE_RELEASE'):
+        raise SystemExit('Set isolated Foundry token and pinned release')
+    uvicorn.run(create_app(), host='127.0.0.1', port=8456, access_log=False)

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>TOC · 香港接驳指挥席</title>
+<link rel="stylesheet" href="/lib/leaflet.css">
+<link rel="stylesheet" href="/maps/terrain.css">
+<link rel="stylesheet" href="/ui/desk.css">
+<script defer src="/lib/leaflet.js"></script>
+<script type="module" src="/ui/desk.js"></script>
+</head>
+<body>
+<header>
+  <h1><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="18" cy="18" r="13"/><path d="M18 0v9M18 27v9M0 18h9M27 18h9"/><path d="M11 24l7-16 7 16-7-4z" fill="currentColor"/></svg>TOC</h1>
+  <strong>香港接驳</strong><span class="flag">隔离演练</span>
+  <div class="status"><span id="health" role="status">同步中</span><time id="clock"></time></div>
+  <button id="sync" title="刷新数据" aria-label="刷新数据">↻</button>
+</header>
+<main>
+  <section id="flat" aria-label="二维地图"></section>
+  <section id="globe" class="terrain-host" aria-label="三维地图" hidden></section>
+  <div id="controls">
+    <button id="dim" aria-label="切换地图维度">3D</button>
+    <button id="fit">全线</button>
+    <button id="zoomIn" aria-label="放大地图">＋</button><button id="zoomOut" aria-label="缩小地图">−</button>
+  </div>
+  <nav aria-label="指挥视图">
+    <button data-tab="task"><svg viewBox="0 0 24 24"><path d="M8 4H4v17h16V4h-4M8 2h8v5H8zM8 13l3 3 5-6"/></svg>任务</button>
+    <button data-tab="routes"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="3"/><circle cx="19" cy="19" r="3"/><path d="M8 5h9a3.5 3.5 0 010 7H7a3.5 3.5 0 000 7h9"/></svg>路线</button>
+    <button data-tab="layers"><svg viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>图层</button>
+    <button data-tab="tak"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7 7a7 7 0 000 10M17 7a7 7 0 010 10M4 4a11 11 0 000 16M20 4a11 11 0 010 16"/></svg>现场</button>
+    <button data-tab="review"><svg viewBox="0 0 24 24"><path d="M3 4v16h18M7 15l4-5 4 2 6-8"/></svg>复盘</button>
+  </nav>
+  <aside id="drawer">
+    <div class="bar"><h2 id="title">接驳任务</h2><button id="close" aria-label="收起面板">×</button></div>
+    <select id="tasks" aria-label="选择任务"></select>
+    <div id="content"></div>
+  </aside>
+  <div id="notice" role="status" hidden></div>
+</main>
+<footer><div><b>任务时间轴</b><small id="day">香港时间</small></div>
+  <div id="events"></div><button id="now">当前</button>
+</footer>
+</body></html>
