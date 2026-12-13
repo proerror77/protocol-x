@@ -40,15 +40,21 @@ export async function compose(engine, root, dir) {
     adoptedFromLink:'adoptedFrom',matchFunction:'MatchTransferDecision',evaluateOutcomeFunction:'EvaluateTransferOutcome',
     maxPriorLessons:3,verifyWindowSeconds:7200,sandboxOnly:false}];
   const drill = process.env.TOC_HANDOFF_DRILL === '1';
-  if (drill) (await import('./handoff.mjs')).handoff(doc);
+  const routes = drill && process.env.TOC_ROUTE_REVIEW === '1';
+  if (drill) {
+    (await import('./handoff.mjs')).handoff(doc);
+    if (routes) (await import('./route-review.mjs')).routeReview(doc);
+  }
   const model = new Ontology(doc);
   const pkg = {format:'eigos-ontology-package-v1', ontology:doc.id, version:doc.version,digest:model.digest,document:doc};
   const manifest = JSON.parse(await readFile(resolve(root,'manifest.json'),'utf8'));
   const implementation = await readFile(resolve(root,'implementation.mjs'),'utf8');
   const extensions = await readFile(resolve(root,'workshop/decisions.mjs'),'utf8');
-  const module = implementation.replace('export async function register()', 'async function registerBase()') + '\n' + (drill
-    ? extensions.replace('  return base;', (await readFile(resolve(root,'workshop/handoff-handler.js'),'utf8')) + '\n  return base;')
-    : extensions);
+  const overlays = drill ? ['handoff-handler.js'] : [];
+  if (routes) overlays.push('route-handler.js');
+  const code = await Promise.all(overlays.map(file=>readFile(resolve(root,'workshop',file),'utf8')));
+  const registration = drill ? extensions.replace('  return base;',()=>code.join('')+'\n  return base;') : extensions;
+  const module = implementation.replace('export async function register()', 'async function registerBase()') + '\n' + registration;
   manifest.implementation.sha256 = createHash('sha256').update(module).digest('hex');
   manifest.definitionDigest = pkg.digest;
   await mkdir(dir,{recursive:true});

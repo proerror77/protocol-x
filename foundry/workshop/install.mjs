@@ -2,7 +2,10 @@ import {readFile, mkdir, writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {dir, runtime, installation, db, metadata, bindings, Access, access, owner, businessGrants, setGrants} from './runtime.mjs';
-import {views} from './views.mjs';
+import {views as workshopViews} from './views.mjs';
+// Foundry main supports declarative lists. The command map lives in the independent client.
+const views=process.env.TOC_ROUTE_REVIEW==='1'
+  ? workshopViews.map(({widget,...view})=>widget?{...view,kind:'list'}:view) : workshopViews;
 
 const {SolutionInstaller,packageSolution} = await runtime('solution-packages');
 const {installedSolutionViews} = await runtime('solution-views');

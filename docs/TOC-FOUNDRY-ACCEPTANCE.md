@@ -98,3 +98,24 @@ node --import tsx "$TOC_HOME/foundry/workshop/field.mjs"
 保存安装输出中的 release 给独立 TOC Web 使用。演练任务为 hk-shuttle-01，初始司机 HK-01，HK-02、HK-03 为候选。RequestHandoff 保留原司机，可由 WithdrawHandoff 撤回。ReleaseToDriver 要求候选匹配并按版本原子更改司机关联与状态。现场适配器校验原司机，浏览器由本机模拟器校验所选角色。断联时保留待确认状态。新司机还须按新版本收件并接单。未实现跨任务排班冲突检查。演练使用 ChannelMessage 记录指挥席和司机的文字沟通，语音流不写入 Foundry。
 
 获准使用独立 Android 包时在 android 下构建，使用 `./gradlew -PtocExercise=true -PtocHandoff=true :exercise:assembleDebug :exercise:assembleDebugAndroidTest`。沿用上面的显式设备和用户核对流程，包名改为 com.mandonothing.ops.exercise.handoff 和同名 .test，端口为 18491，使用本次独立 TOC_EXERCISE_KEY 写入私有文件。不要覆盖原安装或改动 18481。HK-01 可通过测试包收发文字和刷新任务。接单仪器测试前需先将任务交给 HK-01 并保持 assigned，然后由指挥席发一条带随机编号的消息。测试包回传末八位编号，验证错误版本被拒绝、离线重试和接单幂等。另开指挥席核对消息、回执版本和新任务状态。
+
+## 独立指挥席的路线 Function 与 Action
+
+针对新的独立演练 schema，先按三人交接章节配置。再设置以下参数，使用 MDN-Foundry main 的 ddd9517（包版本 0.20.2）运行 install、seed、handoff-seed 和 gateway。保留上一套演练的 schema 和进程。此次主线使用标准 list 视图，后台入口不依赖空间 widget 分支。指挥席由独立 TOC Web 承担。
+
+```sh
+export TOC_ROUTE_REVIEW=1 TOC_HANDOFF_DRILL=1
+export PORT=18493 PUBLIC_URL=http://127.0.0.1:18493
+cd "$ENGINE"
+for step in install seed handoff-seed; do
+  node --import tsx "$TOC_HOME/foundry/workshop/$step.mjs" || exit 1
+done
+node --import tsx "$TOC_HOME/foundry/workshop/gateway.mjs" --prebuilt
+```
+
+- PlanShuttleRoute 在受权对象上下文读取合成 TransferLeg、起点与终点 Site。只允许香港坐标，在引擎所在的回环网络访问 15051 的 OSRM。路网无实时交通数据。
+- ReadShuttleRouteBoard 从 RouteImpact 推导当前状态。最近 50 条之外保留当前关联的批准记录。ReadShuttleRoute 只对待审或仍然有效的批准记录返回经摘要核实的几何。方案身份和提交时任务版本都保留。
+- ProposeShuttleRoute 写入独立的路线证据和 ImpactTransfer 关联。Web 适配层重新计算候选，Action 校验任务版本、摘要、度量及五分钟时效。ApproveShuttleRoute 同时更新方案和任务的批准引用。RejectShuttleRoute 保留驳回证据。审批不通知人员，不创建执行命令。
+- 新任务版本、换人或超时让旧批准失去当前效力。历史审阅结论保留。演练只允许一个合成任务。版本判断尚未覆盖天气、外部路况或路网文件的独立更新。
+
+在配套 TOC Web 完成 scripts/check_route_review.py 后，从相同引擎根目录执行 `node --import tsx "$TOC_HOME/foundry/workshop/verify-route-review.mjs"`。它绕过前端直接验证过期输入、篡改摘要、错误任务版本与试图重绑旧方案均被拒绝。演练使用本机开发身份，双窗口检查并未证明独立人员审批或生产环境的授权隔离。
