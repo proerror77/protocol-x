@@ -21,7 +21,7 @@ def positive(value):
     return type(value) in (float, int) and 0 < value < 1e8
 
 
-def plan_route(body, *, via: HongKongPoint | None = None):
+def plan_route(body, *, via: HongKongPoint | None = None, streets=False):
     port = os.getenv("OPS_HK_OSRM_PORT", "")
     if not port.isdecimal() or len(port) > 5 or not 1024 <= int(port) <= 65535:
         raise HTTPException(503, "香港路网尚未启用")
@@ -30,6 +30,8 @@ def plan_route(body, *, via: HongKongPoint | None = None):
     radiuses = "300;800;300" if via else "300;300"
     url = (f"http://127.0.0.1:{int(port)}/route/v1/driving/{points}"
            f"?geometries=geojson&overview=full&alternatives=true&radiuses={radiuses}")
+    if streets:
+        url += "&steps=true"
     try:
         with build_opener(ProxyHandler({}), NoRedirect()).open(url, timeout=4) as response:
             data = json.loads(response.read(2_000_000))
@@ -43,12 +45,25 @@ def plan_route(body, *, via: HongKongPoint | None = None):
                     or not positive(route["distance"]) or not positive(route["duration"])):
                 raise ValueError
             options.append({"coordinates": line, "meters": route["distance"], "seconds": math.ceil(route["duration"])})
+            if streets:
+                names = []
+                for leg in route["legs"]:
+                    for step in leg["steps"]:
+                        name = step["name"].strip()
+                        if name and step["distance"] > 0 and (not names or names[-1] != name):
+                            names.append(name)
+                options[-1]["streets"] = names
+                if via:
+                    lon, lat = data["waypoints"][1]["location"]
+                    if not (113 <= lon <= 115 and 21 <= lat <= 24):
+                        raise ValueError
+                    options[-1]["via"] = [lat, lon]
     except HTTPError as exc:
         exc.close()
         if exc.code == 400:
             raise HTTPException(422, "未找到可通行路线，请将两点放在香港可驾车道路附近") from None
         raise HTTPException(502, "路网服务返回异常") from None
-    except (ValueError, TypeError, KeyError, AttributeError, OSError):
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OSError):
         raise HTTPException(503, "道路规划暂不可用，请检查路网或重选起终点") from None
     return {"provider": "OSRM", "traffic": False, "planned_at": datetime.now(timezone.utc).isoformat(),
             "ttl_seconds": 300, "routes": options}

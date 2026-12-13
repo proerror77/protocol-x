@@ -1,5 +1,7 @@
 # Protocol X
 
+[独立 TOC Web 指挥席 · 本机隔离演练](docs/TOC-WEB.md)
+
 [TOC Web 地图、三维地形与即时路线规划架构](docs/WEB-GEOSPATIAL-ARCHITECTURE.md)
 
 Android 客户端、指挥台 API 和频道权限源码都在这个目录。Android 的版本号和构建号在 [android/app/build.gradle.kts](android/app/build.gradle.kts) 一起维护。
