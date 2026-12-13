@@ -43,6 +43,7 @@ def positions(payload, now):
             "uid": uid, "callsign": (callsign.strip()[:12] if isinstance(callsign, str) else "") or uid,
             "latitude": lat, "longitude": lon, "observed": observed, "expires": observed + MAX_AGE,
             "altitude": altitude if number(altitude) else None, "ground": ground is True,
+            "geometric_altitude": row[13] if len(row) > 13 and number(row[13]) and -500 <= row[13] <= 30000 else None,
             "heading": heading if number(heading) and 0 <= heading < 360 else None,
         }
     return list(aircraft.values())

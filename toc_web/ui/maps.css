@@ -1,0 +1,73 @@
+#globe .terrain-orbit{position:absolute;right:12px;bottom:42px;z-index:2;display:flex;gap:3px;align-items:center;background:var(--panel);border:1px solid var(--edge);padding:4px;border-radius:8px}
+#globe .terrain-orbit button{font:18px/1 system-ui;width:36px;height:36px;padding:0;touch-action:none;user-select:none}
+#globe .terrain-orbit [data-tool=compass]{width:65px;font:12px/1 ui-monospace,monospace;cursor:grab;color:var(--sea)}
+#globe .terrain-orbit [data-tool=compass]:active{cursor:grabbing}
+#globe .terrain-orbit i{font:15px/1 system-ui;display:inline-block;color:#ffcc7a;margin-right:3px}
+#globe .terrain-orbit [data-tool=orbit]{font-size:12px;width:52px}
+#globe .terrain-orbit [data-tool=orbit][aria-pressed=true]{color:#06252c;background:var(--sea)}
+#globe .terrain-info{max-width:calc(100% - 400px)}
+#globe .terrain-globe.orbit-mode canvas{cursor:grab}
+.operator-marker{background:none;border:none}
+.operator-pin{display:flex;gap:5px;align-items:center;position:absolute;left:0;top:0;transform:translate(-50%,-100%);background:#10253d;color:#fff;white-space:nowrap;box-shadow:0 2px 8px #06172855;border:2px solid #ffc985;border-radius:8px;padding:4px 7px;font:13px/1.5 system-ui;pointer-events:auto}
+.operator-pin:before{content:"";height:15px;width:14px;background:radial-gradient(circle at 50% 25%,#ffcb87 3px,transparent 3.5px),radial-gradient(ellipse at 50% 100%,#ffcb87 6px,transparent 6.5px)}
+.operator-pin:after{content:"";position:absolute;left:50%;top:100%;transform:translate(-50%,0);border:6px solid transparent;border-top-color:#ffc985}
+.operator-pin small{color:#ffcb87;font-size:10px}
+.operator-pin[aria-pressed=true],.operator-pin:hover{background:#064d4a;border-color:#7cffe0;color:#fff}
+.operator-pin[aria-pressed=true]:after{border-top-color:var(--sea)}
+.operator-pin:focus-visible{outline:3px solid white}
+.terrain-globe>.operator-pin{z-index:2}
+.google-maps{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:12px 0 6px}
+.google-maps a{font-size:13px;color:var(--sea);text-underline-offset:3px;padding:4px 0}
+.google-maps small{display:block;width:100%}
+.google-view{width:min(94vw,1240px);height:min(88dvh,920px);background:#0b1e2d;border:1px solid #5a7587;color:white;border-radius:10px;padding:10px}
+.google-view::backdrop{background:rgba(1,10,19,.7)}
+.google-view iframe{display:block;width:100%;height:calc(100% - 48px);border:none;margin-top:9px}
+@media(max-width:1149px),(max-height:845px){
+ #globe .terrain-info{left:12px;bottom:97px;max-width:calc(100% - 24px)}
+ #globe .terrain-orbit{bottom:42px;right:12px}
+}
+@media(max-width:930px){
+ #globe .terrain-orbit{bottom:78px;right:8px}
+ #globe .terrain-info{left:8px;bottom:130px;max-width:calc(100% - 16px)}
+ #globe .terrain-tools{flex-wrap:nowrap;overflow-x:auto;white-space:nowrap}
+ #globe .terrain-orbit button{width:32px;height:32px}
+ #globe .terrain-orbit [data-tool=compass]{width:60px}
+ main:has(aside:not([hidden])) :is(#globe,#flat){bottom:44%}
+ main:has(aside:not([hidden])) #controls{bottom:calc(44% + 28px)}
+ main:has(aside:not([hidden])) #globe .terrain-info{display:none}
+ main:has(aside:not([hidden])) #globe .terrain-orbit{bottom:74px}
+ main:has(aside:not([hidden])) aside{height:43%;bottom:0}
+}
+@media(max-height:700px) and (min-width:931px){
+ nav{max-height:calc(100% - 125px);overflow-y:auto}
+}
+
+#globe.warming .operator-pin{pointer-events:none}
+.sky-pin,.weather-pin{position:absolute;display:flex;align-items:center;gap:4px;left:0;top:0;padding:0;transform:translate(-50%,-50%);color:var(--pin-color,#96dbff);background:#0a263ce8;border:1px solid currentColor;white-space:nowrap;pointer-events:auto;box-shadow:0 1px 6px #0007;line-height:1.2;z-index:1}
+.sky-pin{justify-content:center;border-radius:50%;width:25px;height:25px}
+.sky-pin.on-ground{border-style:dashed}
+.sky-pin[data-synthetic=true]{color:#ffd081}
+.weather-pin{display:grid;grid-template-columns:auto 1fr;gap:1px 4px;border-radius:7px;padding:4px 7px;transform:translate(-50%,-100%);font:11px/1.25 system-ui}
+.weather-pin svg,.sky-pin svg{width:17px;height:17px;fill:currentColor;grid-row:1/3}
+.sky-pin svg{transform:rotate(var(--heading,0deg))}
+.sky-pin b,.sky-pin small{position:absolute;left:calc(100% + 3px);font:11px/1.2 ui-monospace,monospace;background:#071e30ef;color:white;border-radius:3px;padding:2px 4px;pointer-events:none}
+.sky-pin b{top:3px;max-width:86px;overflow:hidden;text-overflow:ellipsis}
+.sky-pin small{top:20px;color:#9de9fc;display:none}
+.weather-pin :is(b,small){max-width:115px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.weather-pin small{font:11px/1.2 ui-monospace,monospace;color:var(--ink)}
+:is(.sky-pin,.weather-pin,.operator-pin)[data-labels=false]:not(:hover,:focus-visible,[aria-pressed=true]) :is(b,small){display:none}
+:is(.sky-pin,.weather-pin):is(:hover,:focus-visible,[aria-pressed=true]){z-index:4;outline:2px solid white}
+.sky-pin:is(:hover,:focus-visible,[aria-pressed=true]) small{display:block}
+.terrain-globe .compact-pin:not(:hover,:focus-visible,[aria-pressed=true]) :is(b,small){display:none}
+#globe.warming :is(.sky-pin,.weather-pin){pointer-events:none}
+@media(max-width:750px){.sky-pin:not(:hover,:focus-visible,[aria-pressed=true]) b{display:none}}
+/* Keep all station points selectable without covering the road or the aircraft. */
+.weather-pin:not(:hover,:focus-visible){border:0;box-shadow:none;background:transparent;padding:0;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;width:16px;height:16px}
+.weather-pin:not(:hover,:focus-visible) :is(b,small,svg){display:none}
+.weather-pin:not(:hover,:focus-visible):before{content:"";flex:none;width:7px;height:7px;border-radius:50%;border:1px solid #fff;background:#206eb2;box-shadow:0 0 0 1px #16375499}
+.weather-pin[data-raining=true]:before{background:#11a174}
+.weather-pin[data-labels=true]:not(:hover,:focus-visible,.compact-pin,[data-reading=""]):after{content:attr(data-reading);position:absolute;bottom:15px;background:#0a263ce8;color:#eefaff;border-radius:4px;padding:3px 6px;font:600 11px/1.3 system-ui}
+.terrain-globe>.sky-pin{z-index:2}
+.terrain-globe>.operator-pin{z-index:3}
+.terrain-globe :is(.sky-pin,.weather-pin):is(:hover,:focus-visible){z-index:4}
+@media(max-width:600px){.operator-pin{font-size:11px;padding:2px 4px}.operator-pin small{font-size:9px}.weather-pin:after{display:none}}

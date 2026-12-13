@@ -1,0 +1,21 @@
+.gov{min-width:0;max-width:100%;border-block:1px solid var(--edge,#395368);font:12px/1.5 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink,#eef6fa);overflow-wrap:anywhere}
+.gov summary{display:flex;align-items:center;gap:6px;cursor:pointer;list-style:none;min-height:32px;padding:4px 0}
+.gov summary::-webkit-details-marker{display:none}
+.gov summary:before{content:"";flex:none;width:5px;height:5px;border:solid var(--mute,#a9bdcc);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin-inline:2px 3px}
+.gov details[open]>summary:before,.gov[open]>summary:before{transform:rotate(45deg)}
+.gov summary:focus-visible{outline:2px solid var(--sea,#71edd5);outline-offset:-1px}
+.gov summary:hover{color:var(--sea,#71edd5)}
+.gov>summary{min-height:38px;font-size:13px;font-weight:600}
+.gov .gov-count{margin-left:auto;font-size:11px;font-weight:500;color:var(--mute,#a9bdcc);white-space:nowrap}
+.gov>summary .gov-count,.gov [data-state=fresh]>summary .gov-count{color:var(--sea,#71edd5)}
+.gov[data-partial=true]>summary .gov-count,.gov :is([data-state=expired],[data-state=degraded],[data-state=unavailable])>summary .gov-count{color:var(--gold,#ffc785)}
+.gov .gov-group{border-top:1px solid #284357}
+.gov .gov-group .gov-body,.gov .gov-scope{padding:0 0 6px 15px}
+.gov .gov-line{display:grid;grid-template-columns:minmax(3em,auto) minmax(0,1fr);align-items:start;gap:8px;margin:4px 0}
+.gov .gov-line>span:first-child,.gov .gov-empty,.gov time{color:var(--mute,#a9bdcc)}
+.gov .gov-line>span:last-child{text-align:right}
+.gov .gov-id{font:11px/1.5 ui-monospace,SFMono-Regular,monospace;user-select:all}
+.gov .gov-item{margin:0 0 7px}
+.gov .gov-item p{margin:0}
+.gov time{font:11px/1.5 ui-monospace,SFMono-Regular,monospace}
+@media(pointer:coarse){.gov summary{min-height:40px}}

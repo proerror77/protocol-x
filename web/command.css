@@ -23,7 +23,7 @@ body.cockpit-mode .task-card { padding:13px; }
 body.cockpit-mode .task-card.selected { border-color:var(--accent); box-shadow:inset 3px 0 var(--accent); }
 body.cockpit-mode .panel-header { padding:15px; }
 body.cockpit-mode .task-list { padding-inline:12px; }
-body.cockpit-mode .tactical-toolbar-right > :not(#map-expand,#map-home,#map-airport,#tactical-refresh,#tactical-toggle-layers),
+body.cockpit-mode .tactical-toolbar-right > :not(#map-route,#map-3d,#map-expand,#map-home,#map-airport,#tactical-refresh,#tactical-toggle-layers),
 body.tactical-fullscreen #map-expand, body.tactical-fullscreen .map-inspector { display:none; }
 body.cockpit-mode .tactical-toolbar { padding:10px 12px; gap:8px; }
 body.cockpit-mode .tactical-btn { padding:6px 8px; }

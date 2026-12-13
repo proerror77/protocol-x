@@ -1,7 +1,7 @@
 import { createFlightBoard, hasHongKongArrivals } from './flights.js?v=reception-1';
 import { createArrivalDesk } from './arrival-desk.js?v=reception-runtime-1';
 import { createPickupDesk } from './pickup.js?v=reception-1';
-import { createTacticalMap } from './tactical-map.js?v=situational-1';
+import { createTacticalMap } from './tactical-map.js?v=terrain-1';
 import { createVideoWall } from './video-wall.js?v=vid-2';
 import { createAgentConsole } from './agent-console.js?v=review-2';
 import { mapEnabled, taskLocations, updateLive } from './live.js?v=flights-map-1';
@@ -637,6 +637,10 @@ async function start() {
     renderIntegrations();
     await refresh();
     connectWorkspace();
+    const view = new URLSearchParams(location.search);
+    if (state.view === 'tactical' && view.get('terrain') === '1') {
+      tacticalMap.preview(view.get('focus'));
+    }
   } catch (error) {
     if (error.status === 401) {
       const message = $('#pilot-login-error');

@@ -1,0 +1,29 @@
+/* Compact, private conversation within the command drawer. */
+#content .scenario .decision-chat{display:grid;gap:10px;margin:8px 0;padding:12px 0}
+.decision-log{display:grid;justify-items:start;gap:6px;max-height:172px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#content .decision-log p{margin:0;max-width:94%;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.55}
+#content .decision-log .agent-line{padding-left:10px;border-left:2px solid var(--sea);color:var(--ink)}
+#content .decision-log .operator-line{justify-self:end;color:var(--ink);background:#21435a;border-radius:9px 9px 2px 9px;padding:6px 10px}
+.decision-presets,.decision-actions{display:flex;gap:6px;flex-wrap:wrap}
+#content .decision-presets button{padding:4px 8px;border-radius:16px;border-color:#446882;color:#bde0ed;background:transparent;margin:0;font-size:12px}
+#content .decision-presets button:is(:hover,:focus-visible){border-color:var(--sea);color:var(--sea)}
+.decision-compose{position:relative}
+#content .decision-compose textarea{display:block;padding:10px 46px 10px 10px;min-height:64px;line-height:1.55;margin:0;font-size:14px;resize:vertical}
+#content .decision-compose textarea:focus{outline:1px solid var(--sea)}
+#content .decision-compose .decision-send{position:absolute;right:9px;bottom:9px;width:31px;height:31px;border-radius:50%;border:0;margin:0;padding:0;background:var(--sea);color:#09232a;font-size:19px;font-weight:700}
+#content .decision-actions button{margin:0;flex:1;font-size:14px}
+.decision-summary,.decision-policy,.managed-proof small{display:block;line-height:1.5;overflow-wrap:anywhere}
+.decision-summary{color:var(--sea)}
+.decision-policy{font-size:11px}
+.decision-chat summary,.managed-proof summary{color:var(--mute);cursor:pointer;font-size:12px}
+.decision-chat summary:hover,.managed-proof summary:hover{color:var(--ink)}
+.managed-proof{margin:8px 0}
+.managed-proof small{margin-top:6px;color:var(--sea)}
+@media(max-width:620px){
+  .decision-log{max-height:116px}
+  #content .decision-compose textarea{font-size:16px;min-height:70px}
+  #content .decision-actions button{min-height:40px}
+  #content .decision-presets button{padding:6px 8px}
+}
+#content .decision-chat .agent-mode{display:flex;justify-content:flex-start;align-items:center;gap:8px;padding:0;color:var(--sea);font-weight:600}
+#content .agent-mode input{width:16px;height:16px;min-width:16px;margin:0;cursor:pointer}
