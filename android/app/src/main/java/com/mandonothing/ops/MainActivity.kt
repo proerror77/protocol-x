@@ -415,9 +415,7 @@ class MainActivity : Activity() {
         if (previous == null) {
             showConnectionForm()
             restoreFieldLogin()
-            if (!handlePasskeyCallbackIntent(intent)) {
-                handleEmailLoginIntent(intent)
-            }
+            handleEmailLoginIntent(intent)
         } else {
             client = previous.client
             events = previous.events
@@ -443,7 +441,6 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (handlePasskeyCallbackIntent(intent)) return
         if (handleEmailLoginIntent(intent)) return
         if (intent.hasExtra("field_event")) {
             fieldNotice = intent
@@ -1115,65 +1112,12 @@ class MainActivity : Activity() {
             put(form, back, 7)
             setLoginBusyControls(listOf(create, back))
             create.setOnClickListener {
-                launchWebPasskeyAuth(service, token)
+                runFieldLogin(service, "正在核对身份…") {
+                    check(Build.VERSION.SDK_INT >= 28) { "请使用 Android 9 或更新版本创建 Passkey" }
+                    FieldPasskey.signIn(this@MainActivity, service, token)
+                }
             }
             create.performClick()
-        }
-        return true
-    }
-
-    private fun launchWebPasskeyAuth(service: OpsClient, invite: String? = null) {
-        if (loginJob?.isActive == true || client != null) return
-        val state = FieldPasskey.newHandoffState()
-        getPreferences(MODE_PRIVATE).edit()
-            .putString("passkey_handoff_state", state)
-            .putString("passkey_handoff_server", service.origin)
-            .putLong("passkey_handoff_ts", System.currentTimeMillis())
-            .apply()
-        try {
-            FieldPasskey.launchWebAuth(this, state, invite)
-            if (::feedback.isInitialized) {
-                feedback.text = "已在浏览器打开 Passkey 验证，完成后将自动返回…"
-            }
-        } catch (_: Exception) {
-            if (::feedback.isInitialized) {
-                feedback.text = "无法打开系统浏览器，请确认已安装浏览器后重试"
-            }
-        }
-    }
-
-    private fun handlePasskeyCallbackIntent(intent: Intent): Boolean {
-        val uri = intent.data ?: return false
-        if (intent.action != Intent.ACTION_VIEW || uri.scheme != "protocolx" || uri.host != "passkey-callback") {
-            return false
-        }
-        val code = uri.getQueryParameter("code")?.takeIf { it.length in 22..128 } ?: return false
-        val state = uri.getQueryParameter("state")?.takeIf { it.length in 16..128 } ?: return false
-        val prefs = getPreferences(MODE_PRIVATE)
-        val expectedState = prefs.getString("passkey_handoff_state", null)
-        val savedOrigin = prefs.getString("passkey_handoff_server", null)
-        val startedAt = prefs.getLong("passkey_handoff_ts", 0L)
-        prefs.edit()
-            .remove("passkey_handoff_state")
-            .remove("passkey_handoff_server")
-            .remove("passkey_handoff_ts")
-            .apply()
-        if (client != null) {
-            explainAccountSwitch()
-            return true
-        }
-        if (expectedState == null || expectedState != state || System.currentTimeMillis() - startedAt > 5 * 60_000L) {
-            if (::feedback.isInitialized) feedback.text = "Passkey 登录状态已过期，请重新点击登录"
-            return true
-        }
-        val service = try {
-            OpsClient(savedOrigin ?: configuredServer(), "", BuildConfig.DEBUG, "")
-        } catch (_: IllegalArgumentException) {
-            if (::feedback.isInitialized) feedback.text = "服务器地址无效，请先切换服务器"
-            return true
-        }
-        runFieldLogin(service, "正在完成 Passkey 登录…") {
-            service.exchangePasskeyHandoff(code, state)
         }
         return true
     }
@@ -1196,10 +1140,11 @@ class MainActivity : Activity() {
             .setMessage(person.getString("name") + " · " + person.getString("callsign") + "\n" + groups)
             .setNegativeButton("取消", null)
             .setPositiveButton(if (passkey) "创建 Passkey" else "确认登录") { _, _ ->
-                if (passkey) {
-                    launchWebPasskeyAuth(service, invite)
-                } else {
-                    runFieldLogin(service, "正在登录…") { service.bind(invite) }
+                runFieldLogin(service, if (passkey) "正在登记 Passkey…" else "正在登录…") {
+                    if (passkey) {
+                        check(Build.VERSION.SDK_INT >= 28) { "此设备系统版本不支持 Passkey" }
+                        FieldPasskey.signIn(this@MainActivity, service, invite)
+                    } else service.bind(invite)
                 }
             }.show()
     }
@@ -1211,18 +1156,10 @@ class MainActivity : Activity() {
             feedback.text = "当前配置的服务器地址无效，请先切换服务器"
             return
         }
-        scope.launch {
-            setLoginBusy(true, "正在准备 Passkey 登录…")
-            try {
-                check(service.passkeyStatus().optBoolean("enabled")) { "项目尚未启用 Passkey" }
-                setLoginBusy(false)
-                launchWebPasskeyAuth(service)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                setLoginBusy(false)
-                feedback.text = errorMessage(error)
-            }
+        runFieldLogin(service, "正在打开 Passkey…") {
+            check(Build.VERSION.SDK_INT >= 28) { "此设备系统版本不支持 Passkey" }
+            check(service.passkeyStatus().optBoolean("enabled")) { "项目尚未启用 Passkey" }
+            FieldPasskey.signIn(this@MainActivity, service)
         }
     }
 
@@ -1713,12 +1650,6 @@ class MainActivity : Activity() {
         val actions = mutableListOf<Pair<String, () -> Unit>>("活动记录" to { openRecords() })
         if (radio?.kind == "group" && client?.bound == true) {
             actions.add("通信诊断" to { showNearbyDiagnostics() })
-            val powerModeLabel = if (com.mandonothing.ops.comm.rns.RnsRuntimeService.loadPowerMode(this)) {
-                "应急全开"
-            } else {
-                "常规省电"
-            }
-            actions.add("离线省电策略 · $powerModeLabel" to { chooseRadioPowerMode() })
         }
         val previous = groupBeforeDirect
         if (client?.fieldEnabled == true) {
@@ -3950,39 +3881,16 @@ class MainActivity : Activity() {
         channelSendStatus.visibility = View.VISIBLE
     }
 
-    private fun chooseRadioPowerMode(onChanged: (() -> Unit)? = null) {
-        val currentEmergency = com.mandonothing.ops.comm.rns.RnsRuntimeService.loadPowerMode(this)
-        val options = arrayOf(
-            "常规省电（推荐）\n公网在线时休眠 Wi-Fi Aware / 蓝牙，断网自动拉起",
-            "应急全开\n公网在线也预热离线射频，进盲区 0 秒无缝切换",
-        )
-        AlertDialog.Builder(this)
-            .setTitle("离线射频省电策略")
-            .setSingleChoiceItems(options, if (currentEmergency) 1 else 0) { dialog, which ->
-                val emergency = which == 1
-                com.mandonothing.ops.comm.rns.RnsRuntimeService.setEmergencyKeepRadiosOn(this, emergency)
-                onChanged?.invoke()
-                dialog.dismiss()
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
     private fun showNearbyDiagnostics() {
         val panel = text("", 15, INK).apply { setPadding(dp(24), dp(12), dp(24), dp(20)) }
-        lateinit var update: () -> Unit
         val shown = AlertDialog.Builder(this).setTitle("通信诊断").setView(panel)
-            .setNeutralButton("切换省电策略", null)
             .setPositiveButton("关闭", null).create()
-        update = {
+        fun update() {
             panel.text = commGateway.formatDiagnostics { millis ->
                 recordTime(Instant.ofEpochMilli(millis).toString())
             }
         }
         shown.show()
-        shown.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
-            chooseRadioPowerMode(onChanged = update)
-        }
         update()
         val refresh = scope.launch {
             commGateway.networkState.collect { update() }

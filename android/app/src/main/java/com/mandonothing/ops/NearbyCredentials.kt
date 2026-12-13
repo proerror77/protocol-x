@@ -33,6 +33,7 @@ internal fun nearbyPermissions(context: Context): List<String> = buildList {
         add(Manifest.permission.NEARBY_WIFI_DEVICES)
     }
     if (Build.VERSION.SDK_INT in 29..32) {
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
         add(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 }

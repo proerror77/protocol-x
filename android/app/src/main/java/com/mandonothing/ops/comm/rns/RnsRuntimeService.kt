@@ -172,6 +172,12 @@ class RnsRuntimeService : Service() {
         }
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15 shares the dataSync budget across services. Leave the persisted
+        // channel and outbox intact so an explicit foreground start can resume them.
+        stopSelf()
+    }
+
     override fun onDestroy() {
         stopRuntime(clearPersistedConfig = false)
         runCatching { integrationController.close() }

@@ -815,6 +815,7 @@ internal class AndroidWifiAwareDriver(
         isRegistrationCurrent: (ConnectivityManager.NetworkCallback) -> Boolean,
     ): Pair<NetworkRequest, ConnectivityManager.NetworkCallback>? {
         val handle = peers[peerId] ?: return null
+        if (Build.VERSION.SDK_INT < 29) return null
         val discovery: DiscoverySession = if (port != null) publisher ?: return null else subscriber ?: return null
         val builder = WifiAwareNetworkSpecifier.Builder(discovery, handle)
             .setPskPassphrase(wifiPassphrase)
@@ -833,6 +834,7 @@ internal class AndroidWifiAwareDriver(
             private val connecting = AtomicBoolean(false)
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (Build.VERSION.SDK_INT < 29) return
                 val info = caps.transportInfo as? WifiAwareNetworkInfo ?: return
                 val address: InetAddress = info.peerIpv6Addr ?: return
                 val remotePort = info.port

@@ -1514,18 +1514,21 @@ private class UniffiJnaCleanable(
 // There are further runtime checks to chose the correct implementation
 // of the cleaner.
 private fun UniffiCleaner.Companion.create(): UniffiCleaner =
-    try {
-        // For safety's sake: if the library hasn't been run in android_cleaner = true
-        // mode, but is being run on Android, then we still need to think about
-        // Android API versions.
-        // So we check if java.lang.ref.Cleaner is there, and use that…
-        java.lang.Class.forName("java.lang.ref.Cleaner")
-        JavaLangRefCleaner()
-    } catch (e: ClassNotFoundException) {
-        // … otherwise, fallback to the JNA cleaner.
-        UniffiJnaCleaner()
-    }
+    if (android.os.Build.VERSION.SDK_INT >= 33) JavaLangRefCleaner() else UniffiJnaCleaner()
 
+// On API 26–27 a volatile store after cloning keeps the owner reachable through the FFI call.
+@Volatile private var legacyHandleOwner: Any? = null
+
+private fun keepOwnerAlive(owner: Any) {
+    if (android.os.Build.VERSION.SDK_INT >= 28) {
+        java.lang.ref.Reference.reachabilityFence(owner)
+    } else {
+        legacyHandleOwner = owner
+        legacyHandleOwner = null
+    }
+}
+
+@androidx.annotation.RequiresApi(33)
 private class JavaLangRefCleaner : UniffiCleaner {
     val cleaner = java.lang.ref.Cleaner.create()
 
@@ -1533,6 +1536,7 @@ private class JavaLangRefCleaner : UniffiCleaner {
         JavaLangRefCleanable(cleaner.register(value, cleanUpTask))
 }
 
+@androidx.annotation.RequiresApi(33)
 private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
@@ -1995,7 +1999,7 @@ open class RnsIdentity: Disposable, AutoCloseable, RnsIdentityInterface
                 // Use a reachability fence to ensure this object isn't finalized while `handle` is
                 // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
                 // finalize this object and free the handle before Rust can clone it.
-                java.lang.ref.Reference.reachabilityFence(this)
+                keepOwnerAlive(this)
             }
         }
     }
@@ -2544,7 +2548,7 @@ open class RnsNode: Disposable, AutoCloseable, RnsNodeInterface
                 // Use a reachability fence to ensure this object isn't finalized while `handle` is
                 // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
                 // finalize this object and free the handle before Rust can clone it.
-                java.lang.ref.Reference.reachabilityFence(this)
+                keepOwnerAlive(this)
             }
         }
     }
