@@ -103,6 +103,7 @@ function setView(view) {
   state.view = view;
   const showingFlights = view === 'flights';
   const showingArrivals = view === 'arrivals';
+  $('#storm-link').hidden = !state.bootstrap?.storm_drill || !isDispatcher();
   const showingTactical = view === 'tactical';
   const showingVideos = view === 'videos';
   const isOverview = view === 'overview';

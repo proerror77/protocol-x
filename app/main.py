@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import UUID4
 
 from .actions import execute_task_action
+from .storm import register_storm, storm_monitor
 from .arrival_desk import ArrivalDesk, register_arrival_desk
 from .bindings import (can_read_task, event_and_definition, load_definitions, ref_of, require_task, resolve, task_rows)
 from .models import ActionInput, MessageInput, ProposalInput
@@ -125,6 +126,10 @@ def create_app(db_path=None):
     arrivals = ArrivalFeed()
     pickup = PickupWatch(store, arrivals, definitions)
     foundry_settings = FoundryBridgeSettings.from_env()
+    if foundry_settings and foundry_settings.delivery_event_id and (
+        not settings.tokens or foundry_settings.delivery_event_id not in activities
+    ):
+        raise ValueError("Foundry delivery requires an authenticated, configured pilot event")
     foundry_bridge = FoundryBridge(foundry_settings) if foundry_settings else None
     reception = ArrivalDesk(store, definitions, pickup, field, foundry_bridge=foundry_bridge)
     from .bindings import candidates, project_task
@@ -135,7 +140,7 @@ def create_app(db_path=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        async with pilot_lifespan(settings)(app), pickup.running(bool(settings.tokens)), changes.running(), channel_wakeups.running(), rns_gateway_lifespan(rns_gateway):
+        async with pilot_lifespan(settings)(app), pickup.running(bool(settings.tokens)), changes.running(), channel_wakeups.running(), rns_gateway_lifespan(rns_gateway), storm_monitor(app):
             yield
 
     app = FastAPI(title="Operations Runtime", version="0.5.0", lifespan=lifespan)
@@ -186,6 +191,7 @@ def create_app(db_path=None):
         rns_gateway=rns_gateway,
     )
     register_agent_console(app, identity, store, definitions, settings, foundry_bridge=foundry_bridge)
+    register_storm(app, store, identity, bool(settings.tokens))
     changes = WorkspaceChanges(store, field.enabled)
     changes.register(app, identity, activities)
     mode = "pilot" if settings.tokens else "local_demo"
@@ -203,7 +209,9 @@ def create_app(db_path=None):
                       if "device" not in user or field.event_access(conn, row["id"], user["actor"])]
             passkey_session = conn.execute("""SELECT expires_at FROM field_devices WHERE token_hash=?
                                            AND auth_method='passkey'""", (user["device"],)).fetchone() if "device" in user else None
-        return {"mode": mode, "events": events, "roles": ["dispatcher", "staff"],
+        return {"route_impacts": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
+                "storm_drill": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
+                "mode": mode, "events": events, "roles": ["dispatcher", "staff"],
                 "identity": {k: v for k, v in user.items() if k != "device"}, "field_binding_enabled": field.enabled,
                 "email_enrollment": field.email_enrollment,
                 "passkey_session_expires_at": passkey_session["expires_at"] if passkey_session else None,
@@ -312,8 +320,6 @@ def create_app(db_path=None):
     @app.post("/api/events/{event_id}/actions")
     def action(event_id: str, body: ActionInput, user=Depends(identity)):
         active_bridge = app.state.foundry_bridge
-        if active_bridge is not None and active_bridge.settings.mode == "primary":
-            active_bridge.forward_task_action(event_id, body, user)
         with store.connect(write=True) as conn:
             receipt, deduplicated = execute_task_action(
                 conn,
@@ -325,8 +331,16 @@ def create_app(db_path=None):
                 new_id_fn=new_id,
                 enrich_conflict=False,
             )
+            # Local checks and replay detection must precede any remote mutation.
+            # A primary rejection rolls back the uncommitted local projection.
+            if active_bridge is not None and not deduplicated:
+                _, definition = event_and_definition(conn, event_id, definitions)
+                row = resolve(conn, event_id, body.target_ref.model_dump())
+                pickup_at = json.loads(row["data"]).get(definition["binding"].get("pickup_time"))
+                if active_bridge.settings.mode == "primary":
+                    active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
         if active_bridge is not None and active_bridge.settings.mode == "shadow" and not deduplicated:
-            active_bridge.forward_task_action(event_id, body, user)
+            active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
         return receipt
 
     web = ROOT / "web"

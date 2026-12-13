@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "TocOperations",
-  "version": "3.0.2",
-  "digest": "10ecae3c309811b4029470e603d756b0fc4b3890a12ae056188adfda285c0564",
+  "version": "3.4.0",
+  "digest": "e57ab3bba63e2e4be232a8e247923ed6039a9ac295321c728bcc810a89cb64f4",
   "document": {
     "id": "TocOperations",
-    "version": "3.0.2",
+    "version": "3.4.0",
     "sharedProperties": [
       {
         "apiName": "eventId",
@@ -727,6 +727,474 @@
       }
     ],
     "objectTypes": [
+      {
+        "apiName": "OperatorEndpoint",
+        "displayName": "Operator endpoint",
+        "description": "Verified client registration for a single event membership, never a raw credential",
+        "primaryKey": "id",
+        "titleProperty": "client",
+        "interfaces": {},
+        "properties": {
+          "id": {
+            "description": "Opaque per-event binding key",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "membershipId": {
+            "description": "Operator membership",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "client": {
+            "description": "Client family",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "suspended": {
+            "description": "Disable this client independently of the person",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          }
+        }
+      },
+      {
+        "apiName": "FieldReceipt",
+        "displayName": "Field receipt",
+        "description": "Device receipt distinct from operator acceptance",
+        "primaryKey": "id",
+        "titleProperty": "status",
+        "interfaces": {},
+        "properties": {
+          "id": {
+            "description": "Delivery correlation key",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "endpointId": {
+            "description": "Receiving client",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "transferId": {
+            "description": "Delivered transfer",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "taskRevision": {
+            "description": "Delivered revision",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true
+          },
+          "status": {
+            "description": "Receipt lifecycle",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "receivedAt": {
+            "description": "Device confirmation",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          }
+        }
+      },
+      {
+        "apiName": "OperationalResponse",
+        "displayName": "Operational response",
+        "description": "Independent incident, responsibility and outcome for one monitored requirement",
+        "primaryKey": "id",
+        "titleProperty": "measure",
+        "interfaces": {},
+        "properties": {
+          "id": {
+            "description": "Response stream identifier",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "requirementId": {
+            "description": "Bound information requirement",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "owner": {
+            "description": "Responsible desk",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "status": {
+            "description": "monitoring, open, acknowledged, resolved or archived",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "episode": {
+            "description": "Sequence at first detection, or zero",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "condition": {
+            "description": "Latest verified condition or evidence gap",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "measure": {
+            "description": "Recommended measure",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "outcome": {
+            "description": "Monitoring outcome",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "evidenceDigest": {
+            "description": "Last assessed evidence",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "openedAt": {
+            "description": "First detection, empty before detection",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "acknowledgedBy": {
+            "description": "Simulated handling seat, empty until accepted",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "acknowledgedAt": {
+            "description": "Acceptance time, empty until accepted",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "resolvedAt": {
+            "description": "Recovery time, empty without recovery",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        }
+      },
+      {
+        "apiName": "RouteImpact",
+        "displayName": "Route impact and response",
+        "description": "Versioned impact of a route observation on a shuttle transfer",
+        "primaryKey": "id",
+        "titleProperty": "event",
+        "interfaces": {},
+        "properties": {
+          "id": {
+            "description": "Assessment record",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "transferId": {
+            "description": "Affected TransferLeg",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "sequence": {
+            "description": "Event order",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "event": {
+            "description": "Trigger",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "phase": {
+            "description": "Operational phase",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "status": {
+            "description": "pending, active or archived",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "routeDigest": {
+            "description": "Planned geometry fingerprint",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "provider": {
+            "description": "Route source",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "meters": {
+            "description": "Rounded driving distance, zero if unknown",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "seconds": {
+            "description": "Static driving time, zero if unknown",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "plannedAt": {
+            "description": "Planning time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "observedAt": {
+            "description": "Assessment time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "evidence": {
+            "description": "Frozen evidence and review references",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "responses": {
+            "description": "Frozen concurrent responses at this decision",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "digest": {
+            "description": "Dependency fingerprint",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "response": {
+            "description": "Required response",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "severity": {
+            "description": "Severity",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "owner": {
+            "description": "Responsible desk",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "reason": {
+            "description": "Evidence supporting the response",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "policy": {
+            "description": "Rule revision",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "excludePrimary": {
+            "description": "Do not use original route",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false
+          },
+          "needsVerification": {
+            "description": "Require evidence before planning",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false
+          }
+        }
+      },
+      {
+        "apiName": "InformationRequirement",
+        "displayName": "Transfer information requirement",
+        "description": "One time-bounded question about a transfer, with a source and a review owner",
+        "primaryKey": "id",
+        "titleProperty": "question",
+        "interfaces": {},
+        "properties": {
+          "id": {
+            "description": "Requirement identifier",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "transferId": {
+            "description": "Transfer under observation",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "question": {
+            "description": "Question to keep answered",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "owner": {
+            "description": "Role responsible for missing evidence",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "source": {
+            "description": "Allowed observation source",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "fallback": {
+            "description": "Authorized secondary source",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "maxAgeSeconds": {
+            "description": "Maximum acceptable observation age",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true
+          },
+          "deadline": {
+            "description": "Stop monitoring at this instant",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "status": {
+            "description": "Evidence coverage",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "missing",
+                "satisfied",
+                "expired",
+                "conflict",
+                "cancelled"
+              ]
+            }
+          },
+          "evidenceDigest": {
+            "description": "Dependency fingerprint",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "validUntil": {
+            "description": "Latest instant this evidence may be used",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "nextCheck": {
+            "description": "Next observation check",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          }
+        }
+      },
       {
         "apiName": "Event",
         "displayName": "Operational Event",
@@ -3342,6 +3810,90 @@
     ],
     "linkTypes": [
       {
+        "apiName": "EndpointMembership",
+        "description": "Clients of a single operator membership",
+        "from": {
+          "type": "OperatorEndpoint",
+          "name": "membership",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "EventMembership",
+          "name": "endpoints",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ReceiptEndpoint",
+        "description": "Delivery to an enrolled endpoint",
+        "from": {
+          "type": "FieldReceipt",
+          "name": "endpoint",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "OperatorEndpoint",
+          "name": "receipts",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ReceiptTransfer",
+        "description": "Delivery evidence for a transfer",
+        "from": {
+          "type": "FieldReceipt",
+          "name": "transfer",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TransferLeg",
+          "name": "fieldReceipts",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ResponseRequirement",
+        "description": "Response ownership follows the monitored question",
+        "from": {
+          "type": "OperationalResponse",
+          "name": "requirement",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "InformationRequirement",
+          "name": "responses",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ImpactTransfer",
+        "description": "One transfer may have many route impact records",
+        "from": {
+          "type": "RouteImpact",
+          "name": "transfer",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TransferLeg",
+          "name": "routeImpacts",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "RequirementTransfer",
+        "description": "Evidence needed by a specific transfer",
+        "from": {
+          "type": "InformationRequirement",
+          "name": "transfer",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TransferLeg",
+          "name": "requirements",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "EventVenueSite",
         "description": "Primary venue Site of an operational Event",
         "from": {
@@ -3833,6 +4385,161 @@
       }
     ],
     "functionTypes": [
+      {
+        "apiName": "CanReceiveTransfer",
+        "description": "Check assignment, event, membership, endpoint and exact revision",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "endpoint": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "transfer": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "taskRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "endpoint",
+            "transfer",
+            "taskRevision"
+          ],
+          "additionalProperties": false
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "EvaluateRouteImpact",
+        "description": "Evaluate bound requirement revisions and supersede prior response",
+        "edits": true,
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "impact": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "monitor",
+                "review",
+                "approved",
+                "invalidated",
+                "sent",
+                "stop_requested",
+                "stopped",
+                "completed",
+                "closed"
+              ]
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "impact",
+            "expectedRevision",
+            "sequence",
+            "event",
+            "phase",
+            "observedAt",
+            "evidence",
+            "digest"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
       {
         "apiName": "CanTransitionDispatchState",
         "description": "Guard validating legal TransferLeg/Session dispatchState Machinery transitions",
@@ -4339,6 +5046,1162 @@
       }
     ],
     "actionTypes": [
+      {
+        "apiName": "BindOperatorEndpoint",
+        "description": "Register an externally verified client binding",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "membership": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "client": {
+              "type": "string",
+              "enum": [
+                "protocol_x",
+                "atak"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "membership",
+            "client"
+          ],
+          "additionalProperties": false
+        },
+        "objectParameters": {
+          "membership": "EventMembership"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "OperatorEndpoint",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "membershipId": {
+                "parameter": "membership",
+                "path": [
+                  "id"
+                ]
+              },
+              "client": {
+                "parameter": "client"
+              },
+              "suspended": {
+                "literal": false
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "EndpointMembership",
+            "from": {
+              "type": "OperatorEndpoint",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "EventMembership",
+              "id": {
+                "parameter": "membership",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "OperatorEndpoint",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "SuspendOperatorEndpoint",
+        "description": "Revoke one endpoint",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "endpoint": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "endpoint",
+            "expectedRevision"
+          ],
+          "additionalProperties": false
+        },
+        "objectParameters": {
+          "endpoint": "OperatorEndpoint"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "endpoint"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "properties": {
+              "suspended": {
+                "literal": true
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "OperatorEndpoint",
+          "id": {
+            "parameter": "endpoint",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "RecordFieldReceipt",
+        "description": "Record delivery without moving dispatch state",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "endpoint": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "transfer": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "taskRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "receivedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "id",
+            "endpoint",
+            "transfer",
+            "taskRevision",
+            "receivedAt"
+          ],
+          "additionalProperties": false
+        },
+        "objectParameters": {
+          "endpoint": "OperatorEndpoint",
+          "transfer": "TransferLeg"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanReceiveTransfer",
+            "arguments": {
+              "endpoint": {
+                "parameter": "endpoint"
+              },
+              "transfer": {
+                "parameter": "transfer"
+              },
+              "taskRevision": {
+                "parameter": "taskRevision"
+              }
+            },
+            "message": "Stale or unassigned endpoint"
+          }
+        ],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "FieldReceipt",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "endpointId": {
+                "parameter": "endpoint",
+                "path": [
+                  "id"
+                ]
+              },
+              "transferId": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              },
+              "taskRevision": {
+                "parameter": "taskRevision"
+              },
+              "status": {
+                "literal": "received"
+              },
+              "receivedAt": {
+                "parameter": "receivedAt"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "ReceiptEndpoint",
+            "from": {
+              "type": "FieldReceipt",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "OperatorEndpoint",
+              "id": {
+                "parameter": "endpoint",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "ReceiptTransfer",
+            "from": {
+              "type": "FieldReceipt",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "TransferLeg",
+              "id": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "FieldReceipt",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "ArchiveFieldReceipt",
+        "description": "Retain historical receipt",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "receipt": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "receipt",
+            "expectedRevision"
+          ],
+          "additionalProperties": false
+        },
+        "objectParameters": {
+          "receipt": "FieldReceipt"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "receipt"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "properties": {
+              "status": {
+                "literal": "archived"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "FieldReceipt",
+          "id": {
+            "parameter": "receipt",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "StartOperationalResponse",
+        "description": "Bind one response stream to a requirement",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "requirement",
+            "owner"
+          ],
+          "properties": {
+            "requirement": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "owner": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "objectParameters": {
+          "requirement": "InformationRequirement"
+        },
+        "submissionCriteria": [
+          {
+            "function": "RefersTo",
+            "arguments": {
+              "subject": {
+                "parameter": "requirement"
+              },
+              "property": {
+                "literal": "owner"
+              },
+              "actual": {
+                "parameter": "owner"
+              }
+            },
+            "message": "Owner must match the requirement"
+          }
+        ],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "OperationalResponse",
+              "id": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              },
+              "requirementId": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              },
+              "owner": {
+                "parameter": "owner"
+              },
+              "status": {
+                "literal": "monitoring"
+              },
+              "episode": {
+                "literal": 0
+              },
+              "condition": {
+                "literal": "pending"
+              },
+              "measure": {
+                "literal": "等待首次评估"
+              },
+              "outcome": {
+                "literal": "pending"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "ResponseRequirement",
+            "from": {
+              "type": "OperationalResponse",
+              "id": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "to": {
+              "type": "InformationRequirement",
+              "id": {
+                "parameter": "requirement",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "OperationalResponse",
+          "id": {
+            "parameter": "requirement",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "ArchiveOperationalResponse",
+        "description": "Archive a response after monitoring ends",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "response",
+            "expectedRevision"
+          ],
+          "properties": {
+            "response": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "objectParameters": {
+          "response": "OperationalResponse"
+        },
+        "submissionCriteria": [
+          {
+            "function": "RefersTo",
+            "arguments": {
+              "subject": {
+                "parameter": "response"
+              },
+              "property": {
+                "literal": "condition"
+              },
+              "actual": {
+                "literal": "closed"
+              }
+            },
+            "message": "Close monitoring before archival"
+          }
+        ],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "response"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "properties": {
+              "status": {
+                "literal": "archived"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "OperationalResponse",
+          "id": {
+            "parameter": "response",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "RegisterShuttleRoute",
+        "description": "Register a versioned route for an affected transfer",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "transfer": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "routeDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "provider": {
+              "type": "string",
+              "enum": [
+                "OSRM",
+                "synthetic"
+              ]
+            },
+            "meters": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "seconds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "plannedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "id",
+            "transfer",
+            "routeDigest",
+            "provider",
+            "meters",
+            "seconds",
+            "plannedAt"
+          ]
+        },
+        "objectParameters": {
+          "transfer": "TransferLeg"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "RouteImpact",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "transferId": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              },
+              "routeDigest": {
+                "parameter": "routeDigest"
+              },
+              "provider": {
+                "parameter": "provider"
+              },
+              "meters": {
+                "parameter": "meters"
+              },
+              "seconds": {
+                "parameter": "seconds"
+              },
+              "plannedAt": {
+                "parameter": "plannedAt"
+              },
+              "event": {
+                "literal": "Registered"
+              },
+              "sequence": {
+                "literal": 0
+              },
+              "phase": {
+                "literal": "monitor"
+              },
+              "status": {
+                "literal": "pending"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "ImpactTransfer",
+            "from": {
+              "type": "RouteImpact",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "TransferLeg",
+              "id": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "RouteImpact",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "RecordRouteImpact",
+        "description": "Persist the response derived from current observations",
+        "objectParameters": {
+          "impact": "RouteImpact"
+        },
+        "submissionCriteria": [],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "impact": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "monitor",
+                "review",
+                "approved",
+                "invalidated",
+                "sent",
+                "stop_requested",
+                "stopped",
+                "completed",
+                "closed"
+              ]
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "impact",
+            "expectedRevision",
+            "sequence",
+            "event",
+            "phase",
+            "observedAt",
+            "evidence",
+            "digest"
+          ]
+        },
+        "function": "EvaluateRouteImpact"
+      },
+      {
+        "apiName": "ArchiveRouteImpact",
+        "description": "Retire a registered route after monitoring ends",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "impact",
+            "expectedRevision"
+          ],
+          "properties": {
+            "impact": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "objectParameters": {
+          "impact": "RouteImpact"
+        },
+        "submissionCriteria": [
+          {
+            "function": "RefersTo",
+            "arguments": {
+              "subject": {
+                "parameter": "impact"
+              },
+              "property": {
+                "literal": "phase"
+              },
+              "actual": {
+                "literal": "closed"
+              }
+            },
+            "message": "Monitoring must have ended"
+          }
+        ],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "impact"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "properties": {
+              "status": {
+                "literal": "archived"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "RouteImpact",
+          "id": {
+            "parameter": "impact",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "OpenInformationRequirement",
+        "description": "Start monitoring one question for a transfer",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "transfer": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "question": {
+              "type": "string",
+              "minLength": 1
+            },
+            "owner": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fallback": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxAgeSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "deadline": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "id",
+            "transfer",
+            "question",
+            "owner",
+            "source",
+            "fallback",
+            "maxAgeSeconds",
+            "deadline"
+          ]
+        },
+        "objectParameters": {
+          "transfer": "TransferLeg"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "InformationRequirement",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "transferId": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              },
+              "question": {
+                "parameter": "question"
+              },
+              "owner": {
+                "parameter": "owner"
+              },
+              "source": {
+                "parameter": "source"
+              },
+              "fallback": {
+                "parameter": "fallback"
+              },
+              "maxAgeSeconds": {
+                "parameter": "maxAgeSeconds"
+              },
+              "deadline": {
+                "parameter": "deadline"
+              },
+              "status": {
+                "literal": "missing"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "RequirementTransfer",
+            "from": {
+              "type": "InformationRequirement",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "TransferLeg",
+              "id": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "InformationRequirement",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "AssessInformationRequirement",
+        "description": "Bind the current evidence and next check to a revision",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requirement": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "missing",
+                "satisfied",
+                "expired",
+                "conflict",
+                "cancelled"
+              ]
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "validUntil": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "nextCheck": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "requirement",
+            "expectedRevision",
+            "status",
+            "evidenceDigest",
+            "validUntil",
+            "nextCheck"
+          ]
+        },
+        "objectParameters": {
+          "requirement": "InformationRequirement"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "requirement"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "properties": {
+              "status": {
+                "parameter": "status"
+              },
+              "evidenceDigest": {
+                "parameter": "evidenceDigest"
+              },
+              "validUntil": {
+                "parameter": "validUntil"
+              },
+              "nextCheck": {
+                "parameter": "nextCheck"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "InformationRequirement",
+          "id": {
+            "parameter": "requirement",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
       {
         "apiName": "CreateEvent",
         "description": "Create an operational Event (golf, conference, or custom)",
@@ -6577,6 +8440,9 @@
             "name": "dispatchVehicleChangeRns",
             "handler": "DispatchRnsEnvelope",
             "payload": {
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              },
               "kind": {
                 "literal": "task"
               },
@@ -6854,6 +8720,9 @@
             "name": "dispatchVehicleReplacedRns",
             "handler": "DispatchRnsEnvelope",
             "payload": {
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              },
               "kind": {
                 "literal": "task"
               },
@@ -8128,6 +9997,9 @@
             "name": "dispatchStageToTak",
             "handler": "DispatchTakCot",
             "payload": {
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              },
               "planId": {
                 "parameter": "plan",
                 "path": [
@@ -8282,6 +10154,9 @@
             "name": "dispatchCheckInToTak",
             "handler": "DispatchTakCot",
             "payload": {
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              },
               "planId": {
                 "parameter": "plan",
                 "path": [

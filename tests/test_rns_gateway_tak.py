@@ -201,7 +201,7 @@ received = []
 done = threading.Event()
 def on_msg(m):
     received.append(m.content_as_string())
-    if len(received) >= 3:
+    if len(received) >= 4:
         done.set()
 router.register_delivery_callback(on_msg)
 
@@ -281,6 +281,38 @@ print("RECALLED=" + str(RNS.Identity.recall(gw_dest_bytes) is not None))
             self.assertEqual(task["version"], 2)
             self.assertEqual(task["status"], "acknowledged")
 
+            # A committed vehicle effect must reach this particular peer once,
+            # even while the outbox is polling before its LXMF receipt arrives.
+            from fastapi import FastAPI
+            from app.foundry_bridge import FoundryBridge, FoundryBridgeSettings, register_foundry_bridge
+
+            leg = {"ref": {"type": "TransferLeg", "id": "leg-1"}, "revision": 4,
+                   "properties": {"eventId": "golf-demo", "vehicleId": "van-1", "driverId": actor,
+                                  "dispatchState": "assigned"}}
+            bridge = FoundryBridge(FoundryBridgeSettings(
+                gateway_url="http://test.invalid", mode="primary", bridge_secret="test",
+                delivery_event_id="golf-demo",
+            ), http_caller=lambda *_: (200, {"items": [leg]}))
+            callbacks = FastAPI()
+            register_foundry_bridge(callbacks, gateway.store, None, bridge, rns_gateway=gateway)
+            effect = {"effectId": "a" * 64, "kind": "task", "transferId": "leg-1",
+                      "expectedRevision": 3, "vehicleId": "van-1"}
+            with TestClient(callbacks) as client:
+                def dispatch():
+                    return client.post("/internal/foundry-effects/rns-envelope", json=effect,
+                                       headers={"Authorization": "Bearer test"})
+
+                deadline = time.monotonic() + 6
+                response = dispatch()
+                while response.status_code == 503 and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    response = dispatch()
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["evidence"], "lxmf_delivery")
+                self.assertEqual(dispatch().json(), response.json())
+                leg["revision"] += 1
+                self.assertEqual(dispatch().status_code, 409)
+
             # Test downward TAK CoT ingestion -> echo suppression + RNS dispatch to field peer!
             echo_xml = (
                 f'<event version="2.0" uid="{self.tak_stub.events[0].get("uid")}" type="b-m-p-s-m" '
@@ -309,7 +341,11 @@ print("RECALLED=" + str(RNS.Identity.recall(gw_dest_bytes) is not None))
                 proc.wait(timeout=5)
         self.assertEqual(proc.returncode, 0, f"stderr={stderr}\nstdout={stdout}")
         peer_result = json.loads(stdout)
-        self.assertGreaterEqual(peer_result["count"], 3)
+        self.assertGreaterEqual(peer_result["count"], 4)
+        changes = [json.loads(item) for item in peer_result["items"] if "van-1" in item]
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["envelope_id"], response.json()["envelope_id"])
+        self.assertEqual(changes[0]["payload"], {"transferId": "leg-1", "vehicleId": "van-1", "revision": 4})
         self.assertTrue(any("二号门临时改道" in item for item in peer_result["items"]))
 
         # Verify revoked device is rejected by gateway

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Unit tests for TOC Foundry Solution (`TocOperations@3.0.0`) implementation handlers,
+ * Unit tests for TOC Foundry Solution (`TocOperations@3.4.0`) implementation handlers,
  * Ontology v3.0.0 schema contracts, lint rules, Scenario decisions, and manifest/package digests.
  */
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { register } from '../implementation.mjs';
+import { register, responseState } from '../implementation.mjs';
 import { lintOntologyDocument } from './lint-ontology.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,7 +21,7 @@ async function main() {
   assert.equal(manifest.format, 'ontology-installation-v1');
   assert.equal(pkg.format, 'eigos-ontology-package-v1');
   assert.equal(pkg.ontology, 'TocOperations');
-  assert.equal(pkg.version, '3.0.2');
+  assert.equal(pkg.version, '3.4.0');
   assert.equal(manifest.definitionDigest, pkg.digest);
   assert.equal(
     createHash('sha256').update(implBytes).digest('hex'),
@@ -42,6 +42,7 @@ async function main() {
     'Site',
     'Room',
     'Flight',
+    'InformationRequirement', 'RouteImpact', 'OperationalResponse',
     'FlightObservation',
     'TakObservation',
     'TransferLeg',
@@ -263,12 +264,105 @@ async function main() {
     false,
   );
 
+  // Impact policy reads the saved requirement revisions inside the staged Action.
+  const run = 'a'.repeat(32);
+  const transferId = 'exercise-' + run;
+  const impact = { type: 'RouteImpact', id: run + ':0' };
+  const observations = Object.fromEntries(Object.entries({
+    road: 'blocked', vehicle: 'available', flight: 0, weather: 'watch',
+  }).map(([key,value]) => [key, { at: 1770000000, source: key, value, version: 1 }]));
+  const versions = Object.fromEntries(Object.keys(observations).map(key => [key, 2]));
+  const evaluate = async (extra = {}, phase = 'monitor') => {
+    const graph = {
+      async read(ref) {
+        if (ref.type === 'RouteImpact') return { revision: 1, properties: {
+          sequence: 0, provider: 'OSRM', transferId, phase: 'monitor', status: 'pending',
+        } };
+        if (ref.type === 'TransferLeg') return { properties: { sourceSystem: 'synthetic' } };
+        if (ref.type === 'OperationalResponse') return { revision: 1, properties: {
+          requirementId: ref.id, owner: 'desk', status: 'monitoring', episode: 0,
+        } };
+        const key = ref.id.slice(run.length);
+        const evidenceDigest = createHash('sha256').update(JSON.stringify([key, observations[key], 'satisfied'])).digest('hex');
+        return { revision: 2, properties: { transferId, evidenceDigest, owner: 'desk', source: key, status: 'satisfied',
+          validUntil: '2026-03-01T00:00:00Z' } };
+      },
+      async edit(ref, rev, fields) { if (ref.type === 'RouteImpact') assert.equal(fields.status, 'archived'); },
+      async create(ref, fields) { this.saved = fields; },
+      async link(edge) { assert.equal(edge.to.id, transferId); },
+    };
+    await reg.handlers.get('EvaluateRouteImpact')({
+      impact, expectedRevision: 1, sequence: 1, phase, event: 'closure', observedAt: '2026-02-02T12:00:00Z',
+      evidence: JSON.stringify({ observations, versions, ...extra }), digest: 'b'.repeat(64),
+    }, { edit: (_, write) => write(graph) });
+    return graph.saved;
+  };
+  assert.equal((await evaluate()).response, 'hold');
+  assert.equal((await evaluate({detour:{clearance:199,radius:200,digest:'c'.repeat(64)}})).response, 'hold');
+  assert.equal((await evaluate({detour:{clearance:258,radius:200,digest:'c'.repeat(64)}})).response, 'reroute');
+  assert.equal((await evaluate({}, 'stop_requested')).response, 'confirm_stop');
+  await assert.rejects(evaluate({versions:{ ...versions, road: 1 }}), /Stale/);
+  await assert.rejects(evaluate({observations:{ ...observations, road: { ...observations.road, value:'open' } }}), /Stale/);
+
+  const alert = { key: 'weather', owner: 'weather-desk', phase: 'monitor', condition: 'severe',
+    measure: 'reassess', evidenceDigest: 'x', sequence: 2, observedAt: '2026-02-02T12:01:00Z' };
+  const opened = responseState({ status: 'monitoring', episode: 0 }, alert);
+  const acceptance = { key: 'weather', episode: 2, seat: 'A' };
+  assert.equal(opened.status, 'open');
+  assert.throws(() => responseState(opened, { ...alert, acceptance, evidenceDigest: 'new' }), /Stale/);
+  const accepted = responseState(opened, { ...alert, sequence: 3, acceptance });
+  assert.equal(accepted.status, 'acknowledged');
+  assert.equal(accepted.outcome, 'pending');
+  assert.equal(responseState(accepted, { ...alert, sequence: 4 }).acknowledgedBy, 'A');
+  assert.equal(responseState(accepted, { ...alert, phase: 'closed' }).outcome, 'unresolved');
+  const recovered = responseState(accepted, { ...alert, sequence: 5, condition: 'normal' });
+  assert.equal(recovered.outcome, 'recovered');
+  const repeated = responseState(recovered, { ...alert, sequence: 6 });
+  assert.equal(repeated.episode, 6);
+  assert.equal(repeated.acknowledgedBy, '');
+  assert.throws(() => responseState(repeated, { ...alert, acceptance }), /Stale/);
+  const pending = responseState(accepted, { ...alert, sequence: 7, condition: 'expired' });
+  assert.equal(pending.status, 'open');
+  assert.equal(pending.resolvedAt, '');
+
   // 8. Scenario decision adapter
   const parsed = reg.scenarioDecisions.parseDecision({ strategy: 'move', note: 'Use spare van B02' });
   assert.equal(parsed.strategy, 'move');
   assert.throws(() => reg.scenarioDecisions.parseDecision({ strategy: 'auto_override' }));
 
-  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.0.0)');
+  // A resolved effect marks the Outbox complete. Only matching evidence can resolve.
+  const originalFetch = globalThis.fetch;
+  const effectId = 'a'.repeat(64);
+  const context = { idempotencyKey: effectId, signal: new AbortController().signal };
+  const send = reg.effects.get('DispatchTakCot');
+  process.env.TOC_EDGE_BRIDGE_URL = 'http://test.invalid';
+  process.env.TOC_EDGE_BRIDGE_TOKEN = 'test-only';
+  try {
+    let reply;
+    globalThis.fetch = async (_, init) => {
+      assert.equal(JSON.parse(init.body).effectId, effectId);
+      assert.equal(init.signal, context.signal);
+      return reply;
+    };
+    reply = new Response('invalid');
+    await assert.rejects(send({}, context), SyntaxError);
+    reply = Response.json({ delivered: false }, { status: 503 });
+    await assert.rejects(send({}, context), { status: 503 });
+    const receipt = { delivered: true, evidence: 'tak_server_readback', cot_uid: 'uid',
+      effectId, received_at: '2026-12-12T00:01:00Z' };
+    reply = Response.json({ ...receipt, effectId: 'old' });
+    await assert.rejects(send({}, context), /mismatched/);
+    reply = Response.json(receipt);
+    await assert.rejects(reg.effects.get('DispatchRnsEnvelope')({}, context), /mismatched/);
+    reply = Response.json(receipt);
+    await send({}, context);
+    delete process.env.TOC_EDGE_BRIDGE_URL;
+    await assert.rejects(send({}, context), /not configured/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.4.0)');
 }
 
 main().catch((err) => {

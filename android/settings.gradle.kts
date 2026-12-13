@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "OperationsStaff"
 include(":app")
+if (providers.gradleProperty("tocExercise").orNull == "true") include(":exercise")
