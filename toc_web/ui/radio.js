@@ -1,87 +1,116 @@
+// Same channel, session and press lifecycle as Protocol X VoiceChannel.
+let sdk;
+function loadClient() {
+  if (!sdk) sdk=new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    script.src='/lib-ptt.js';
+    script.onload=()=>resolve(window.LivekitClient);
+    script.onerror=()=>{sdk=null;reject(Error('未安装 LiveKit 客户端'));};
+    document.head.append(script);
+  });
+  return sdk;
+}
 export function radio(actor) {
   const listen=document.getElementById('listen'), talk=document.getElementById('talk');
   const status=msg=>document.getElementById('audioState').textContent=msg;
-  const headers={'X-Toc-Drill':'synthetic'};
-  let channel, ctx, mic, node, turn, cursor=0, end=0;
-  async function send(url,body) {
-    const response=await fetch(url,{method:'POST',body,headers,signal:AbortSignal.timeout(900)});
-    if(!response.ok) throw Error(response.status===409?'对方正在讲话':'语音连接中断');
+  const headers={'X-Toc-Drill':'synthetic','X-Toc-Actor':actor,'Content-Type':'application/json'};
+  let channel, connection, turn;
+  async function post(url,body) {
+    const r=await fetch(url,{method:'POST',headers,body:JSON.stringify(body),signal:AbortSignal.timeout(3200)});
+    const result=await r.json();
+    if(!r.ok) throw Error(result.detail||'对讲连接中断');
+    return result;
   }
-  function stop() {
-    if(!turn) return;
-    clearTimeout(turn.timer);
+  const floor=(state,op)=>post(state.url+'/floor/'+op,state.press);
+  async function stop() {
+    const state=turn;
+    if(!state) return;
     turn=null;
-    mic?.getTracks().forEach(track=>track.stop());
-    mic=null;
-    node?.disconnect();
-    node=null;
-    send(channel,null).catch(()=>{});
-    status('已接听 · 按住对讲');
-  }
-  function leave() {
-    stop();
-    ctx?.close();
-    ctx=null;
-    cursor=end=0;
+    clearTimeout(state.timeout);
+    clearInterval(state.renew);
+    state.track?.stop();
     talk.disabled=true;
-    listen.textContent='接听';
-    status('本机演练 · 语音未连接');
-  }
-  async function poll(audio) {
-    if(ctx!==audio) return;
     try {
-      const r=await fetch(channel+'?after='+cursor,{headers,signal:AbortSignal.timeout(1600)});
-      if(!r.ok) throw Error();
-      const samples=new Int16Array(await r.arrayBuffer());
-      if(ctx!==audio) return;
-      cursor=Number(r.headers.get('X-Sequence'));
-      if(samples.length && !turn) {
-        const buf=audio.createBuffer(1,samples.length,16000);
-        buf.copyToChannel(Float32Array.from(samples,x=>x/32768),0);
-        const source=audio.createBufferSource();
-        source.buffer=buf;
-        source.connect(audio.destination);
-        end=Math.max(end,audio.currentTime+0.035);
-        source.start(end);
-        end+=buf.duration;
+      if(state.track) await state.conn.room.localParticipant.unpublishTrack(state.track);
+    } catch { /* Disconnect also removes the publication. */ } finally {
+      if(state.claimed) await floor(state,'release').catch(()=>{});
+      if(connection===state.conn && !turn) {
+        talk.disabled=false;
+        status('已接听 · 按住对讲');
       }
-      setTimeout(()=>poll(audio),125);
-    } catch {
-      if(ctx===audio) {leave();status('对讲中断，请重连');}
     }
   }
+  function leave() {
+    const prior=connection;
+    connection=null;
+    stop();
+    prior?.room?.disconnect();
+    document.querySelectorAll('audio[data-ptt]').forEach(el=>el.remove());
+    talk.disabled=true;
+    listen.textContent='接听';
+    status('Protocol X · 语音未连接');
+  }
   listen.onclick=async()=>{
-    if(ctx) return leave();
+    if(connection) return leave();
+    const conn=connection={};
+    status('正在加入频道…');
     try {
-      const audio=ctx=new AudioContext({sampleRate:16000});
-      await audio.resume();
-      await audio.audioWorklet.addModule('/ui/microphone.js');
-      if(audio!==ctx) return;
+      const [client,session]=await Promise.all([loadClient(),post(channel+'/join',{})]);
+      if(conn!==connection) return;
+      conn.session=session;
+      const room=conn.room=new client.Room();
+      room.on(client.RoomEvent.TrackSubscribed,track=>{
+        if(track.kind!=='audio'||connection!==conn) return;
+        const element=track.attach();
+        element.hidden=true;
+        element.dataset.ptt='true';
+        document.body.append(element);
+        element.play().catch(()=>status('请重新接听以启用声音'));
+      });
+      room.on(client.RoomEvent.TrackUnsubscribed,track=>track.detach().forEach(el=>el.remove()));
+      room.on(client.RoomEvent.Disconnected,()=>{if(conn===connection) leave();});
+      await room.connect(session.url,session.token);
+      if(conn!==connection) return room.disconnect();
       listen.textContent='断开';
       talk.disabled=false;
       status('已接听 · 按住对讲');
-      poll(audio);
-    } catch {leave();status('浏览器无法启动对讲');}
+    } catch(e) {
+      if(conn===connection) {leave();status(e.message);}
+    }
   };
   talk.onpointerdown=async e=>{
-    if(!ctx||turn) return;
+    if(!connection?.room || turn || talk.disabled) return;
     talk.setPointerCapture(e.pointerId);
-    const state=turn={timer:setTimeout(stop,30000)};
+    const conn=connection;
+    const state=turn={conn,url:channel,press:{session_id:conn.session.session_id,press_id:crypto.randomUUID()}};
+    const fail=async err=>{
+      if(turn!==state) return;
+      await stop();
+      if(connection===conn && !turn) status(err.message);
+    };
+    status('申请话权…');
     try {
-      const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-      if(turn!==state) {stream.getTracks().forEach(t=>t.stop());return;}
-      mic=stream;
-      node=new AudioWorkletNode(ctx,'microphone');
-      ctx.createMediaStreamSource(stream).connect(node).connect(ctx.destination);
-      status('正在讲话 · 松开结束');
-      node.port.onmessage=({data})=>{
-        if(turn!==state) return;
-        send(channel,data).catch(err=>{if(turn===state){stop();status(err.message);}});
-      };
-    } catch {stop();status('麦克风不可用');}
+      const {lease_ms}=await floor(state,'claim');
+      if(turn!==state) return void floor(state,'release').catch(()=>{});
+      state.claimed=true;
+      state.renew=setInterval(()=>floor(state,'renew').catch(fail),Math.floor(lease_ms/2));
+      state.timeout=setTimeout(stop,30000);
+      const track=await window.LivekitClient.createLocalAudioTrack();
+      if(turn!==state) return track.stop();
+      state.track=track;
+      const participant=conn.room.localParticipant;
+      // Server lease and LiveKit permission notification may arrive in either order.
+      for(let i=0;i<40 && !participant.permissions?.canPublish && turn===state;i++)
+        await new Promise(resolve=>setTimeout(resolve,50));
+      if(turn!==state) return;
+      if(!participant.permissions?.canPublish) throw Error('未确认麦克风话权');
+      await participant.publishTrack(track);
+      if(turn===state) status('正在讲话 · 松开结束');
+      else await participant.unpublishTrack(track);
+    } catch(e) {await fail(e);}
   };
   talk.onpointerup=talk.onpointercancel=talk.onlostpointercapture=stop;
   window.addEventListener('blur',stop);
   window.addEventListener('pagehide',leave);
-  return {change(person){leave();channel=person?'/api/radio/'+person+'/'+actor:null;}};
+  return {change(person){leave();channel=person?'/api/field/events/hk-exercise/channels/'+person+'/ptt':null;}};
 }

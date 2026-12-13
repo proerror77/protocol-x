@@ -1,60 +1,75 @@
-"""Transient duplex-pair radio for the three loopback simulator tabs only."""
-from collections import deque
-from time import monotonic
-from threading import Lock
+"""Loopback adapter for Protocol X channel join and press leases."""
+from contextlib import asynccontextmanager
+from hmac import compare_digest
+import os
 
-from fastapi import HTTPException, Request, Response
-from .command import DRIVERS, DESK, ORIGIN
+from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse
 
-
-class Radio:
-    def __init__(self):
-        self.floor = None
-        self.until = 0
-        self.frames = deque(maxlen=12)
-        self.sequence = 0
-        self.lock = Lock()
-
-    def send(self, actor, frame, now):
-        with self.lock:
-            if self.until > now and self.floor != actor:
-                raise HTTPException(409, '对方正在讲话')
-            if not frame:
-                self.floor = None
-                self.until = 0
-                return
-            self.floor = actor
-            self.until = now + 1
-            self.sequence += 1
-            self.frames.append((self.sequence, actor, now, frame))
-
-    def listen(self, actor, after, now):
-        with self.lock:
-            while self.frames and self.frames[0][2] < now - 1:
-                self.frames.popleft()
-            return self.sequence, b''.join(frame for seq, sender, _, frame in self.frames
-                                          if sender != actor and seq > after)
+from app.pilot import MediaSettings, PilotSettings, PressInput, pilot_lifespan
+from app.ptt import FloorBusy, LeaseExpired
+from .command import DRIVERS, DESK, ORIGIN, EVENT
 
 
-def register_radio(app):
-    rooms = {person: Radio() for person in DRIVERS}
+@asynccontextmanager
+async def radio_lifespan(app):
+    key, secret = os.getenv('TOC_LK_KEY'), os.getenv('TOC_LK_SECRET')
+    if not key or not secret:
+        yield
+        return
+    settings = MediaSettings('http://127.0.0.1:17880', 'ws://127.0.0.1:17880',
+                             key, secret, EVENT, 'toc-drill')
+    # The device registry and its worker belong to the full Protocol X server.
+    app.state.field = type('ExerciseDirectory', (), {'enabled': False})()
+    async with pilot_lifespan(PilotSettings({}, settings))(app):
+        yield
 
-    @app.api_route('/api/radio/{person}/{actor}', methods=['GET', 'POST'])
-    async def audio(person: str, actor: str, request: Request, after: int = 0):
-        if person not in rooms or actor not in (person, DESK) or request.headers.get('x-toc-drill') != 'synthetic':
-            raise HTTPException(403)
-        room = rooms[person]
-        if request.method == 'POST':
-            if request.headers.get('origin') != ORIGIN:
+
+def register_radio(app, root):
+    path = '/api/field/events/hk-exercise/channels/{person}/ptt'
+    bundle = root / 'data/livekit/dist/livekit-client.umd.js'
+
+    @app.get('/lib-ptt.js')
+    def client():
+        if not bundle.is_file():
+            raise HTTPException(503)
+        return FileResponse(bundle)
+
+    def channel(request, person):
+        actor = request.headers.get('x-toc-actor')
+        token = os.environ.get('TOC_LK_OPERATOR')
+        # Isolated OpsClient credential is limited to one synthetic channel.
+        if request.headers.get('authorization'):
+            if (person != DRIVERS[0] or not token or request.headers.get('origin')
+                    or not compare_digest(request.headers['authorization'].encode(), ('Bearer '+token).encode())):
                 raise HTTPException(403)
-            frame = bytearray()
-            async for chunk in request.stream():
-                if len(frame)+len(chunk)>8192:
-                    raise HTTPException(413)
-                frame.extend(chunk)
-            if len(frame)%2:
-                raise HTTPException(422)
-            room.send(actor, frame, monotonic())
-            return Response(status_code=204)
-        sequence, data = room.listen(actor, after, monotonic())
-        return Response(data, media_type='application/octet-stream', headers={'X-Sequence':str(sequence)})
+            actor = person
+        elif request.headers.get('origin') != ORIGIN or request.headers.get('x-toc-drill') != 'synthetic':
+            raise HTTPException(403)
+        if person not in DRIVERS or actor not in (person, DESK):
+            raise HTTPException(403)
+        if not getattr(app.state, 'open_field_media', None):
+            raise HTTPException(503, '未配置本机 LiveKit')
+        media, floor = app.state.open_field_media('toc-drill-'+person, EVENT, 'ptt')
+        return actor, media, floor
+
+    @app.post(path+'/join')
+    async def join(request: Request, person: str):
+        actor, media, _ = channel(request, person)
+        return media.join(actor, '指挥席' if actor == DESK else 'HK-'+actor[-2:],
+                          'dispatcher' if actor == DESK else 'staff')
+
+    @app.post(path+'/floor/{operation}')
+    async def press(request: Request, person: str, operation: str, body: PressInput):
+        actor, media, floor = channel(request, person)
+        if operation not in ('claim', 'renew', 'release'):
+            raise HTTPException(404)
+        try:
+            remaining = await getattr(floor, operation)(f'{actor}-{body.session_id}', str(body.press_id))
+            return {'lease_ms': remaining}
+        except FloorBusy:
+            raise HTTPException(409, '对方正在讲话') from None
+        except LeaseExpired:
+            raise HTTPException(409, '话权已失效') from None
+        except media.errors:
+            raise HTTPException(503, '对讲服务不可用') from None

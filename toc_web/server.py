@@ -13,7 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.opensky import OpenSky
 from app.route_planner import RouteInput, plan_route
-from app.travel_actions import NoRedirect
+from app.travel_actions import HongKongPoint, NoRedirect
 
 ROOT = Path(__file__).resolve().parents[1]
 EVENT = 'hk-exercise'
@@ -130,7 +130,9 @@ def tak_feed():
 
 
 def create_app():
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    if DRILL:
+        from .radio import radio_lifespan, register_radio
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=radio_lifespan if DRILL else None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'])
 
     @app.middleware('http')
@@ -154,8 +156,7 @@ def create_app():
 
     if DRILL:
         from .command import register
-        from .radio import register_radio
-        register_radio(app)
+        register_radio(app, ROOT)
         register(app, query, read, GATEWAY)
 
     sky = OpenSky()
@@ -190,8 +191,12 @@ def create_app():
     return app
 
 
-def plan(body: RouteInput):
-    return plan_route(body)
+class DeskRoute(RouteInput):
+    via: HongKongPoint | None = None
+
+
+def plan(body: DeskRoute):
+    return plan_route(body, via=body.via, streets=True)
 
 
 if __name__ == '__main__':

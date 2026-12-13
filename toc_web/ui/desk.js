@@ -1,5 +1,5 @@
-import {openTerrain} from '/maps/terrain.js';
-import {locations,timeline} from './state.js';
+import {openTerrain,streetMap,streetCredit} from '/maps/terrain.js';
+import {locations,timeline,routeChange} from './state.js';
 
 const $ = id=>document.getElementById(id);
 const time = (value, date=false) => new Date(value).toLocaleString('zh-CN',{
@@ -63,10 +63,22 @@ const sourceLabels={disabled:'未启用',unconfigured:'未配置',unavailable:'�
 let custom=false;
 let snapshot=null, tak={state:'disabled',entities:[]}, selected, tab='task', past=null;
 let route, routeRequest, origin, target, picking=false, planText='', routeKey, timer, loading=false;
+let baseline, street=true, via, editing=false;
 let viewer, mode, markersKey, routeExpires=0, syncAt=0;
 const map=L.map('flat',{zoomControl:false,preferCanvas:true}).setView([22.35,114.08],11);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-  {maxZoom:18,attribution:'© Esri, Maxar, Earthstar Geographics'}).addTo(map);
+const satelliteTiles=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  {maxZoom:18,attribution:'© Esri, Maxar, Earthstar Geographics'});
+const streetTiles=L.tileLayer(streetMap,{maxZoom:18,attribution:streetCredit}).addTo(map);
+streetTiles.on('tileerror',()=>{if(street) flash('部分街道底图未加载，可切换卫星图');});
+$('street').onclick=()=>{
+  street=!street;
+  map.removeLayer(street?satelliteTiles:streetTiles);
+  (street?streetTiles:satelliteTiles).addTo(map);
+  viewer?.setStreet(street);
+  $('street').textContent=street?'街道':'卫星';
+  $('street').setAttribute('aria-pressed',street);
+  drawLine();render();
+};
 new ResizeObserver(()=>map.invalidateSize({animate:false})).observe($('flat'));
 const geometry=L.layerGroup().addTo(map), pins=L.layerGroup().addTo(map);
 const task=()=>snapshot?.tasks.find(t=>t.id===selected);
@@ -89,26 +101,35 @@ function fit() {
     map.setView([22.35,114.08],11);
     return;
   }
-  const line=route.line;
+  const line=baseline?[...route.line,...baseline.line]:route.line;
   if (viewer) viewer.fit(line);
   map.fitBounds(line,{paddingTopLeft:[85,65],paddingBottomRight:[30,80],animate:false});
 }
 function drawLine() {
   geometry.clearLayers();
   const line=layers.route && !past && route?.line;
+  const original=line && routeChange(baseline,route) && baseline.line;
+  if (original) L.polyline(original,{weight:8,color:'#ed6928',interactive:false}).addTo(geometry);
   if (line) {
-    L.polyline(line,{weight:9,color:'#0d3847',interactive:false}).addTo(geometry);
-    L.polyline(line,{weight:5,color:'#69ffdb',interactive:false}).addTo(geometry);
+    L.polyline(line,{weight:7,color:street?'#fff':'#0d3847',interactive:false}).addTo(geometry);
+    L.polyline(line,{weight:5,color:street?'#1455da':'#69ffdb',interactive:false}).addTo(geometry);
   }
   const enabled=layers.route && !past;
   const ends={origin:enabled && origin,destination:enabled && target};
   if (enabled) for (const [point,name] of [[origin,'A'],[target,'B']]) {
     if (point) L.circleMarker(point,{radius:6,color:'#ffcd86',interactive:false}).bindTooltip(name,{permanent:true}).addTo(geometry);
   }
-  viewer?.setRoute({...ends,line});
+  if(enabled && via) {
+    const pin=L.marker(via,{draggable:true,icon:L.divIcon({className:'via-pin',html:'经',iconSize:[28,28]})});
+    pin.on('dragend',()=>{
+      const point=pin.getLatLng();
+      plan(origin,target,false,true,[point.lat,point.lng]);
+    }).addTo(geometry);
+  }
+  viewer?.setRoute({...ends,line,original,via:enabled && via});
 }
 function selectPin(item) {
-  if (picking) return pick(coords(item));
+  if (picking || editing) return pick(coords(item));
   if (item.observed) {
     flash('OpenSky · '+item.callsign+' · '+time(item.observed*1000)+' · '+
       (item.ground?'地面':item.geometric_altitude==null?'几何高度未知':'几何高度 '+Math.round(item.geometric_altitude)+' m'));
@@ -160,9 +181,10 @@ async function switchMap(use3d) {
   try {
     const center=map.getCenter();
     const next=await openTerrain($('globe'),{center:[center.lat,center.lng],zoom:map.getZoom(),
-      signal:controller.signal,onError:()=>queueMicrotask(failed),onSelect:selectPin,onPick:pick});
+      street,signal:controller.signal,onError:()=>queueMicrotask(failed),onSelect:selectPin,onPick:pick});
     if (controller.signal.aborted) return;
     viewer=next;
+    viewer.setStreet(street);
     markersKey=null;
     drawPins();
     drawLine();
@@ -173,14 +195,18 @@ $('dim').onclick=()=>switchMap($('globe').hidden);
 $('fit').onclick=fit;
 for(const [id,dir] of [['zoomIn',1],['zoomOut',-1]]) $(id).onclick=()=>viewer?viewer.zoomBy(dir):map.setZoom(map.getZoom()+dir);
 function clearPlan() {
+  baseline=via=null;editing=false;
   routeRequest?.abort();
   routeRequest=route=origin=target=null;
   picking=custom=false;
   planText='';
   drawLine();
 }
-async function plan(from,to,autoFit=true,manual=false) {
+async function plan(from,to,autoFit=true,manual=false,through=null) {
+  const previous=manual && route ? {route,origin,target,via,baseline,custom,routeExpires} : null;
+  const saved=manual?baseline:null;
   clearPlan();
+  baseline=saved;
   custom=manual;
   if (!from || !to || past) return;
   layers.route=true;
@@ -194,18 +220,25 @@ async function plan(from,to,autoFit=true,manual=false) {
   try {
     const r=await fetch('/api/route',{method:'POST',headers:{'Content-Type':'application/json'},
       signal:AbortSignal.any([active.signal,AbortSignal.timeout(6000)]),
-      body:JSON.stringify({origin:point(from),destination:point(to)})});
+      body:JSON.stringify({origin:point(from),destination:point(to),via:through?point(through):null})});
     const data=await r.json();
     if (!r.ok) throw new Error(typeof data.detail==='string'?data.detail:'请选择香港路网内的道路');
     if (active.signal.aborted) return;
     const best=data.routes[0];
     route={...best,line:best.coordinates.map(([lon,lat])=>[lat,lon]),planned:data.planned_at,alternatives:data.routes};
+    via=best.via||null;
+    if(!manual) baseline=route;
     routeExpires=Date.now()+data.ttl_seconds*1000;
+    route.expires=routeExpires;
     planText='';
     drawLine();
     if (autoFit) fit();
   } catch(error) {
     if (active.signal.aborted) return;
+    if(previous && previous.routeExpires>Date.now()) {
+      ({route,origin,target,via,baseline,custom,routeExpires}=previous);
+      drawLine();
+    }
     planText=error.message;
     flash(planText);
   } finally {
@@ -217,6 +250,10 @@ function endpoints() {
   return [coords(station(t?.originSiteId)),coords(station(t?.destinationSiteId))];
 }
 function pick(point) {
+  if (editing && !past) {
+    plan(origin,target,true,true,point);
+    return true;
+  }
   if (!picking || past) return false;
   if (!origin) {
     origin=point;
@@ -238,12 +275,24 @@ function selectTask(id) {
 function open(name) {
   tab=name;
   $('drawer').hidden=false;
-  if (name!=='routes' && picking) clearPlan();
+  if (name!=='routes') cancelPick();
   render();
+}
+function cancelPick() {
+  if (editing) {editing=false;planText='';}
+  if (picking) restore();
+}
+function restore() {
+  const saved=baseline;
+  clearPlan();
+  const [from,to]=endpoints();
+  if(!saved || Date.now()>=saved.expires) return plan(from,to);
+  origin=from;target=to;route=baseline=saved;routeExpires=saved.expires;
+  drawLine();fit();render();
 }
 function close() {
   $('drawer').hidden=true;
-  if (picking) clearPlan();
+  cancelPick();
   render();
 }
 $('close').onclick=close;
@@ -327,15 +376,39 @@ function render() {
   if(tab==='routes') {
     body.append(text('h3',picking?'选择路线':'驾驶路线'));
     if (from && to) body.append(button('按任务重算',()=>plan(from,to)));
-    body.append(button('地图选点',()=>{clearPlan();layers.route=true;picking=true;planText='请在地图上选择起点 A';render();}));
+    body.append(button('地图选点',()=>{const saved=baseline;clearPlan();baseline=saved;layers.route=true;picking=true;planText='请在地图上选择起点 A';render();}));
     if (route) {
+      body.append(button(editing?'取消选点':via?'移动途经点':'添加途经点',()=>{
+        editing=!editing;
+        planText=editing?'点击地图选择途经道路，保留起点和终点':'';
+        render();
+      }));
+      if (via) body.append(button('移除途经点',()=>plan(origin,target,true,true)));
+      if (custom && baseline) body.append(button('恢复原路线',restore));
+      const diff=routeChange(baseline,route);
+      if (diff) {
+        const delta=n=>(n>0?'+':'')+n;
+        const roads=list=>list.map(name=>name.split(' ')[0]).join('、');
+        body.append(group('路线变更 · 仅预览',
+          pair('原路线', (baseline.meters/1000).toFixed(1)+' km · '+Math.ceil(baseline.seconds/60)+' 分钟','old-line'),
+          pair('新路线',(route.meters/1000).toFixed(1)+' km · '+Math.ceil(route.seconds/60)+' 分钟','new-line'),
+          text('p',delta((diff.meters/1000).toFixed(1))+' km · '+delta((diff.seconds/60).toFixed(1))+' 分钟'),
+          text('p','新增道路　'+(roads(diff.added)||'无新增路名')),
+          text('p','不再经过　'+(roads(diff.removed)||'无移除路名'))));
+      } else if(custom) body.append(text('p',baseline?'与原路线重合':'自选路线 · 仅预览'));
+      if (via) body.append(text('p','经停点已吸附到道路 · 二维图可拖动「经」重算'));
       body.append(text('div',(route.meters/1000).toFixed(1)+' km · '+Math.ceil(route.seconds/60)+' 分钟','stat'),
         text('p','本地 OSRM · '+time(route.planned)),text('p','© OpenStreetMap contributors · 未计实时拥堵'));
       route.alternatives.forEach((r,i)=>body.append(button((i?'备选 '+i:'推荐')+' · '+Math.ceil(r.seconds/60)+' 分钟',()=>{
-        Object.assign(route,r,{line:r.coordinates.map(([x,y])=>[y,x])}); drawLine();fit();render();
+        route={...route,...r,line:r.coordinates.map(([x,y])=>[y,x])};
+        custom=true; editing=false;planText='';drawLine();fit();render();
       })));
       body.append(button('查看全线',fit,'primary'));
+      const names=(route.streets||[]).map(name=>name.split(' ')[0]);
+      if(names.length) body.append(group('行经道路',text('p',names.join(' → '))));
     }
+    if(!route && baseline && !routeRequest && !picking) body.append(button('恢复原路线',restore));
+    if(picking) body.append(button('取消选点',restore));
     if(planText) body.append(text('p',planText,'warn'));
     return;
   }
@@ -397,7 +470,8 @@ function tick() {
     const prior=markersKey;
     drawPins();
     if (prior!==markersKey) render();
-    if (route && Date.now()>=routeExpires) plan(origin,target,false,custom);
+    if (baseline && Date.now()>=baseline.expires) {baseline=null;drawLine();render();}
+    if (route && Date.now()>=routeExpires) plan(origin,target,false,custom,via);
   }
   if (Date.now()-syncAt>=10000) sync();
 }

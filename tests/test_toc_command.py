@@ -1,9 +1,15 @@
 import unittest
 from uuid import uuid4
+from pathlib import Path
 
 from fastapi import HTTPException
 from toc_web.command import DRIVERS, DESK, Intent, action_for, endpoint, source_label
-from toc_web.radio import Radio
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from app.ptt import PushToTalkFloor
+from toc_web.radio import register_radio
+from toc_web.command import ORIGIN
+from unittest.mock import AsyncMock
 
 
 class HandoffTests(unittest.TestCase):
@@ -41,11 +47,24 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             self.act(self.b,'message',self.c)
         self.assertEqual(self.act(self.a,'message',DESK)[1]['channel'],'desk-'+self.a)
-        radio = Radio()
-        radio.send(self.a,b'a',0)
-        self.assertEqual(radio.listen(self.a,0,0),(1,b''))
-        self.assertEqual(radio.listen(DESK,0,0),(1,b'a'))
-        with self.assertRaises(HTTPException):
-            radio.send(DESK,b'b',0.5)
-        radio.send(DESK,b'c',2)
-        self.assertEqual(radio.listen(self.a,0,2),(2,b'c'))
+
+    def test_protocol_x_press_lease(self):
+        app = FastAPI()
+        register_radio(app, Path(__file__).parent)
+        media = AsyncMock()
+        floor = PushToTalkFloor(media)
+        app.state.open_field_media = lambda *args:(media, floor)
+        client = TestClient(app)
+        def press(actor,operation,session,key):
+            return client.post('/api/field/events/hk-exercise/channels/driver-01/ptt/floor/'+operation,
+              headers={'origin':ORIGIN,'x-toc-actor':actor,'x-toc-drill':'synthetic'},
+              json={'session_id':session,'press_id':key}).status_code
+        session, key = str(uuid4()), str(uuid4())
+        self.assertEqual(press(self.b,'claim',session,key),403)
+        self.assertEqual(press(self.a,'claim',session,key),200)
+        self.assertEqual(press(DESK,'claim',session,key),409)
+        self.assertEqual(press(self.a,'release',session,str(uuid4())),200)
+        self.assertEqual(press(DESK,'claim',session,key),409)
+        self.assertEqual(press(self.a,'renew',session,key),200)
+        self.assertEqual(press(self.a,'release',session,key),200)
+        self.assertEqual(press(DESK,'claim',session,key),200)

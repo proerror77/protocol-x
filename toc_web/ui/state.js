@@ -35,3 +35,14 @@ export function timeline(task) {
   }
   return rows.filter(row=>Number.isFinite(Date.parse(row.at))).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
 }
+
+export function routeChange(before, after) {
+  const changed = before && after && JSON.stringify(before.coordinates)!==JSON.stringify(after.coordinates);
+  if (!changed) return null;
+  const difference=(a,b)=>[...new Set(a.filter(name=>!b.includes(name)))];
+  const old=before.streets||[], next=after.streets||[];
+  return {
+    meters:Math.round(after.meters-before.meters), seconds:after.seconds-before.seconds,
+    added:difference(next,old),removed:difference(old,next)
+  };
+}

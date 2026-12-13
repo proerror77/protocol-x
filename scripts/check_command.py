@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright, expect
 base = 'http://127.0.0.1:8457'
 with sync_playwright() as runtime:
     browser = runtime.chromium.launch(channel='chrome', args=['--use-fake-device-for-media-stream',
-                                                              '--use-fake-ui-for-media-stream'])
+                                                              '--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required'])
     errors = []
     def open_page(suffix=''):
         page = browser.new_page(viewport={'width':1440,'height':900} if not suffix else {'width':390,'height':844})
@@ -33,25 +33,31 @@ with sync_playwright() as runtime:
     message(desk,new,'演练确认可用性 '+tag)
     message(new,desk,'可以接替 '+tag)
     expect(third.locator('#thread')).not_to_contain_text(tag)
+    leases = []
+    desk.on('response',lambda r:leases.append((r.url.split('/')[-1],r.status)) if '/ptt/floor/' in r.url else None)
     for page in (desk,new):
         page.locator('#listen').click()
-        expect(page.locator('#talk')).to_be_enabled()
-    new.evaluate("""() => {
-      const start=AudioBufferSourceNode.prototype.start;
-      window.samples=0;
-      AudioBufferSourceNode.prototype.start=function(...args) {
-        if(this.buffer.getChannelData(0).some(x=>Math.abs(x)>0.001)) window.samples+=this.buffer.length;
-        return start.apply(this,args);
-      };
-    }""")
+        expect(page.locator('#talk')).to_be_enabled(timeout=15000)
     desk.bring_to_front()
     desk.locator('#talk').hover()
     desk.mouse.down()
     try:
-        new.wait_for_function('window.samples > 2048',timeout=9000)
-        print('Remote playback samples', new.evaluate('window.samples'),flush=True)
+        expect(desk.locator('#audioState')).to_contain_text('正在讲话',timeout=9000)
+        new.wait_for_function("document.querySelector('audio')?.srcObject?.getAudioTracks().length===1",timeout=10000)
+        new.evaluate("""async ()=>{
+          const ctx=new AudioContext();
+          await ctx.resume();
+          const src=ctx.createMediaStreamSource(document.querySelector('audio').srcObject);
+          window.an=ctx.createAnalyser();
+          src.connect(an);
+        }""")
+        new.wait_for_function('()=>{const s=new Float32Array(2048);an.getFloatTimeDomainData(s);return s.some(x=>Math.abs(x)>0.001)}',timeout=7500)
+        desk.wait_for_timeout(4300)
     finally:
         desk.mouse.up()
+    expect(desk.locator('#audioState')).to_contain_text('已接听')
+    assert ('claim',200) in leases and ('renew',200) in leases and ('release',200) in leases, leases
+    print('LiveKit audio received',leases,flush=True)
     for page in (desk,new):
         page.locator('#listen').click()
     desk.locator('#handoff button').click()

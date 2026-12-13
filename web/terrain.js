@@ -24,10 +24,12 @@ async function resources() {
 }
 
 const imagery = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+export const streetMap = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
+export const streetCredit = '© Esri, HERE, Garmin, OpenStreetMap contributors';
 const gray = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
 const credit = '© Esri, Maxar, Earthstar Geographics, GIS User Community';
 
-export async function openTerrain(host, { center, zoom, signal, onError, onPick, onSelect }) {
+export async function openTerrain(host, { center, zoom, signal, onError, onPick, onSelect, street=false }) {
   ready ??= resources().catch(e => { ready = null; throw e; });
   const { C, hk } = await ready;
   signal.throwIfAborted();
@@ -87,12 +89,18 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
   }, { once: true });
   const layers = scene.imageryLayers;
   let base, radar, lastRadar, satellite = true;
+  function setStreet(value) {
+    street=value;
+    setBase();
+    scene.requestRender();
+  }
   function setBase() {
     if (base) layers.remove(base);
-    const tiles = new C.UrlTemplateImageryProvider({ url: satellite ? imagery : gray,
-      maximumLevel: satellite ? 18 : 16, credit });
+    const tiles = new C.UrlTemplateImageryProvider({ url: street ? streetMap : satellite ? imagery : gray,
+      maximumLevel: street || satellite ? 18 : 16, credit:street ? streetCredit : credit });
     tiles.errorEvent.addEventListener(() => warn('部分底图未加载 · 高程单独读取'));
     base = layers.addImageryProvider(tiles, 0);
+    tool('base').hidden=street;
     tool('base').textContent = satellite ? '灰阶' : '卫星';
   }
   setBase();
@@ -117,7 +125,7 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
     }));
   }
   let currentLine;
-  function setRoute({ origin, destination, line }) {
+  function setRoute({ origin, destination, line, original, via }) {
     if (currentLine) {
       reading++;
       chart.hidden = true;
@@ -128,8 +136,9 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
     tool('road').hidden = !line;
     road.removeAll();
     routeLabels.removeAll();
-    if (line) groundLine(road, line, '#59ffe3', 6);
-    for (const [point, text] of [[origin,'A'], [destination,'B']]) {
+    if (original) groundLine(road, original, '#ed6928', 8);
+    if (line) groundLine(road, line, street ? '#1455da' : '#59ffe3', 5);
+    for (const [point, text] of [[origin,'A'], [via,'经'], [destination,'B']]) {
       if (point) routeLabels.add({ text, position: C.Cartesian3.fromDegrees(point[1],point[0]),
         heightReference: C.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Infinity,
         fillColor: C.Color.GOLD, font: 'bold 18px sans-serif', showBackground: true });
@@ -365,5 +374,5 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
     else camera.zoomOut(step);
     scene.requestRender();
   }
-  return { focus, update, view, setRoute, fit, zoomBy };
+  return { focus, update, view, setRoute, setStreet, fit, zoomBy };
 }

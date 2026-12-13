@@ -64,4 +64,26 @@ python scripts/check_command.py
 
 此模式只用于受信本机用户，模拟角色通过 URL 选择，不能用作生产身份认证。人员列表表示演练成员，未核实在线状态或排班。模拟器和手机使用独立端点。文字记录写入该任务相关的 ChannelMessage，浏览器展示最近 100 条，适合短时单任务演练。HK-01 的独立 Android 测试端需要对应的 18491 服务与独立测试绑定。手机刷新获取任务变更。
 
-两端浏览器在同一司机会话点击「接听」后，按住对讲按钮讲话。切换对象后须重新接听。使用本机短时 PCM 缓冲，单次最长 30 秒。浏览器通过合成音源验收，不连接 Android 原生 PTT 或 ATAK。外部通信、跨席位身份授权、多任务资源冲突、失联后的强制接管均未启用。
+两端浏览器在同一司机会话点击「接听」后，按住对讲按钮讲话。切换对象后须重新接听。使用本机 LiveKit，单次最长 30 秒。浏览器通过合成音源验收，尚未验收 Android 真机双向音频或 ATAK。外部通信、跨席位身份授权、多任务资源冲突、失联后的强制接管均未启用。
+
+## 街道与路线变更
+
+使用 Esri 街道图或卫星影像，二维和三维保持相同选择。路线面板的「添加途经点」可在原任务起终点之间指定一处道路，二维图可拖动「经」调整位置。OSRM 返回吸附道路、道路名及实际路线。橙色表示原路线，蓝色表示街道图上的新路线，卫星图以青色显示新路线。差异按原任务首次计算结果展示，包含距离、预计耗时和道路名称的增减。名称比较无法识别同名道路内的细微变化，请同时查看线形。点击「恢复原路线」撤销预览。预览不修改任务，不向现场发送。可运行 python scripts/check_street_routes.py 检查。
+
+## 复用 Protocol X 对讲
+
+演练使用项目已有 LiveKitPilot 和 PushToTalkFloor。Web 与原版 OpsClient 使用相同的频道入会和申请、续租、释放接口。本机演练限定三个合成频道，浏览器角色仅限受信本机。生产身份、成员授权及设备吊销仍由原版 field_media 服务负责。TOC_LK_OPERATOR 可选，设置时只允许原版客户端协议测试访问 driver-01。无凭据时不会启用该入口。不要复用生产密钥。
+
+在本机演练环境中先准备以下依赖，再按上文启动 8457。所有端口只绑定回环。测试结束时使用 docker stop toc-command-lk 停止本次容器。
+
+```sh
+python -m pip install -r requirements-pilot.txt
+mkdir -p data/livekit
+(cd data && npm pack livekit-client@2.9.1 --silent && tar -xzf livekit-client-2.9.1.tgz --strip-components=1 -C livekit package/dist/livekit-client.umd.js package/LICENSE)
+export TOC_LK_KEY="$(openssl rand -hex 12)" TOC_LK_SECRET="$(openssl rand -hex 32)"
+export TOC_LK_OPERATOR="$(openssl rand -hex 32)"
+LIVEKIT_KEYS="$TOC_LK_KEY: $TOC_LK_SECRET" docker run --name toc-command-lk --rm -d \
+  -p 127.0.0.1:17880:17880 -p 127.0.0.1:17881:17881 -p 127.0.0.1:17882:17882/udp \
+  -e LIVEKIT_KEYS -v "$PWD/deploy/ptt/livekit-toc-loopback.yaml:/etc/livekit.yaml:ro" \
+  livekit/livekit-server:v1.13.0 --config /etc/livekit.yaml
+```
