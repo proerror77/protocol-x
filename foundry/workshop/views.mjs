@@ -1,0 +1,21 @@
+const list = (id, title, objectType, columns) => ({ id, title, objectType, columns, kind: 'list' });
+export const views = [
+  { ...list('sites','现场地图','Site',['name','kind','latitude','longitude']), kind: 'widget',
+    widget: { name:'geospatial', bindings:{ label:'name', lat:'latitude', lon:'longitude', kind:'kind' }, refreshSeconds:10 } },
+  { ...list('transfers','接驳任务','TransferLeg',['title','dispatchState','pickupAt','vehicleId','driverId']), kind:'widget',
+    widget: { name:'dispatch', bindings:{label:'title',status:'dispatchState',pickup:'pickupAt',vehicle:'vehicleId'}, refreshSeconds:5 } },
+  list('decisions','决策结果','TransferDecision',['name','state','approvedAt','outcome']),
+  list('observations','结果观测','TransferOutcome',['observedAt','evidence','actualMinutes']),
+  list('field-locations','现场观测','TakObservation',['category','observedAt','staleAt','confirmationState']),
+  list('members','人员与席位','EventMembership',['callsign','role','suspended']),
+  list('endpoints','终端绑定','OperatorEndpoint',['membershipId','client','suspended']),
+  list('receipts','设备回执','FieldReceipt',['transferId','taskRevision','receivedAt','status']),
+  list('resources','可用资源','Vehicle',['callsign','seats','readiness']),
+  list('requirements','信息需求','InformationRequirement',['question','owner','status','validUntil']),
+  list('responses','异常处置','OperationalResponse',['owner','status','measure','outcome']),
+  list('impacts','影响记录','RouteImpact',['event','phase','reason','owner','observedAt']),
+  { ...list('reviews','方案审阅','OntologyScenario',['name','state','reviewStatus','revision']), kind:'approval_queue' },
+  { ...list('detail','接驳详情','TransferLeg',['title','dispatchState','driverId','vehicleId','pickupAt']), kind:'detail' },
+  { ...list('reschedule','调整接驳时间','TransferLeg',['title','pickupAt']), kind:'action_form', action:'ReschedulePickup' },
+  { ...list('count','接驳总数','TransferLeg',['title']), kind:'metric' },
+];
