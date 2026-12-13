@@ -11,9 +11,11 @@ with sync_playwright() as runtime:
     page.goto(base+'/',wait_until='domcontentloaded')
     def task():
         return page.request.get(base+'/api/situation').json()['tasks'][0]
+    # Wait for the actual UI to load its first snapshot before exercising the drill.
+    page.locator('#tasks option').first.wait_for(state='attached',timeout=45000)
     initial=task()
     page.locator('#replayCot').click(timeout=15000)
-    expect(page.locator('#cotState')).to_contain_text('3 条',timeout=25000)
+    expect(page.locator('#cotState')).to_contain_text('3 条',timeout=65000)
     page.locator('#globe:not(.warming) .terrain-globe canvas').first.wait_for(timeout=40000)
     def click_tool(tool):
         page.locator('[data-tool="'+tool+'"]').click(timeout=6500)

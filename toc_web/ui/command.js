@@ -189,7 +189,7 @@ $('replayCot').onclick=async()=>{
   $('replayCot').disabled=true;
   try {
     const r=await fetch('/api/drill-cot',{method:'POST',headers:{'X-Toc-Drill':'synthetic'},
-      signal:AbortSignal.timeout(20000)});
+      signal:AbortSignal.timeout(60000)});
     if(!r.ok) throw Error();
     const data=await r.json();
     status.textContent='CoT 合成演练 · '+data.count+' 条 · '+

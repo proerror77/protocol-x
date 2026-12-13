@@ -61,7 +61,9 @@ def read(url, token=None, payload=None):
     if payload:
         headers['Content-Type'] = 'application/json'
     req = Request(url, headers=headers, data=json.dumps(payload).encode() if payload else None)
-    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=4) as response:
+    # A local action can wait on a concurrent index transaction. Never retry writes here.
+    timeout = 15 if GOVERNED and url == GATEWAY + '/ontology/actions' else 4
+    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=timeout) as response:
         return json.loads(response.read(4_000_000))
 
 
