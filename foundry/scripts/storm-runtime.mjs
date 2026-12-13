@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 const url = new URL(process.env.DATABASE_URL);
 assert.equal(url.hostname, '127.0.0.1');
 assert.equal(url.password, 'synthetic-only');
-assert.equal(process.env.EIGOS_PG_SCHEMA, 'eigos_toc_storm');
+assert.match(process.env.EIGOS_PG_SCHEMA, /^eigos_toc_(response|workshop[0-9]+)$/);
+const workshop = process.env.EIGOS_PG_SCHEMA.startsWith('eigos_toc_workshop');
 assert(!process.env.TOC_EDGE_BRIDGE_URL);
 const runtime = name => import(pathToFileURL(resolve('packages/runtime', name + '.ts')));
 const { loadInstallation } = await runtime('installation');
@@ -28,7 +29,12 @@ async function execute() {
   await checkInstallation(installation, metadata, bindings);
   const model = await metadata.active();
   assert.equal(model.digest, installation.model.digest);
-  const access = await actor('exercise-planner');
+  const access = await actor(workshop ? 'local-developer' : 'exercise-planner');
+  if (workshop) {
+    const {installedSolutionViews} = await runtime('solution-views');
+    const {items} = await installedSolutionViews(db,access,model);
+    assert(items.some(item => item.solution === 'project-toc' && item.views.some(v => v.id === 'impacts')));
+  }
   const reviewer = await actor('exercise-reviewer');
   const live = new Objects(db, model, access);
   const scenarios = new Scenarios(db);
@@ -42,7 +48,11 @@ async function execute() {
     });
     for (const item of requirements) {
       await apply('OpenInformationRequirement', { ...item, id: run + item.id, transfer }, 'open-' + item.id);
+      await apply('StartOperationalResponse', {
+        requirement: { type: 'InformationRequirement', id: run + item.id }, owner: item.owner,
+      }, 'response-' + item.id);
     }
+    await apply('RegisterShuttleRoute', { id: run + ':0', transfer, ...input.route }, 'register-route');
     return { release: model.release, transfer: transfer.id };
   }
   if (op === 'assess') {
@@ -61,16 +71,63 @@ async function execute() {
     }
     return { states };
   }
-  if (op === 'stage' || op === 'approve') {
+  const impactRef = n => ({ type: 'RouteImpact', id: run + ':' + n });
+  if (op === 'impact') {
+    const { sequence, ...params } = input.record;
+    await apply('RecordRouteImpact', {
+      impact: impactRef(sequence - 1), expectedRevision: 1, sequence, ...params,
+    }, 'impact-' + sequence);
+    const saved = await live.read(impactRef(sequence));
+    assert.equal(saved.properties.digest, params.digest);
+    assert.equal(saved.properties.transferId, transfer.id);
+    const { evidence, responses, ...response } = saved.properties;
+    const tracks = JSON.parse(responses);
+    for (const track of tracks) {
+      const current = await live.read({ type: 'OperationalResponse', id: run + track.key });
+      const { key, ...fields } = track;
+      for (const [name, value] of Object.entries(fields)) assert.equal(current.properties[name], value);
+    }
+    return { ...response, responses: tracks };
+  }
+  if (op === 'stage' || op === 'approve' || op === 'dispatch') {
+    const current = (await live.read(impactRef(input.sequence))).properties;
+    assert.equal(current.transferId, transfer.id);
+    assert.equal(current.status, 'active');
+    const frozen = JSON.parse(current.evidence);
+    if (op === 'stage') {
+      assert(['monitor', 'invalidated', 'stopped'].includes(current.phase));
+      const option = frozen.options.find(o => o.id === input.choice && o.feasible);
+      assert(option && option.pickup * 1000 === Date.parse(input.pickup));
+    } else {
+      assert.equal(frozen.choice.id, input.choice);
+      if (op === 'approve') {
+        assert.equal(current.phase, 'review');
+        assert.deepEqual(frozen.review, input.review);
+        assert.equal(frozen.choice.pickup * 1000, Date.parse(input.pickup));
+      } else {
+        assert.equal(current.phase, 'approved');
+        const leg = await live.read(transfer);
+        assert.equal(frozen.receipt.scenario, frozen.review.id);
+        assert.equal(frozen.receipt.revision, leg.revision);
+        assert.equal(Date.parse(leg.properties.pickupAt), frozen.choice.pickup * 1000);
+      }
+    }
+    assert.equal(current.digest, input.impactDigest);
+    assert.equal(current.needsVerification, false);
+    assert.notEqual(current.response, 'hold');
+    assert(!current.excludePrimary || input.choice === 'detour');
+
     assert.deepEqual(input.dependencies.map(item => item.id).sort(), ['flight','road','vehicle','weather']);
     for (const item of input.dependencies) {
       const saved = await live.read({ type: 'InformationRequirement', id: run + item.id });
       assert.equal(saved.properties.transferId, transfer.id);
       assert.equal(saved.properties.status, 'satisfied');
+      assert.equal(saved.revision, frozen.versions[item.id]);
       assert.equal(saved.properties.evidenceDigest, item.digest);
       assert(Date.now() < item.until * 1000);
     }
   }
+  if (op === 'dispatch') return { checked: true };
   if (op === 'stage') {
     const draft = await scenarios.create(access, model, {
       requestId: run + digest, name: 'Synthetic shuttle ' + input.choice, description: digest,

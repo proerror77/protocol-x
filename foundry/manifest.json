@@ -2,7 +2,7 @@
   "format": "ontology-installation-v1",
   "allowReviewedDefinitions": true,
   "definition": "toc-ontology.package.json",
-  "definitionDigest": "f64d64ef1722ceb53bfd213941b82f49f08bddea5d3c717a5c9d53df691435e9",
+  "definitionDigest": "e57ab3bba63e2e4be232a8e247923ed6039a9ac295321c728bcc810a89cb64f4",
   "publicSkills": [
     {
       "id": "toc-dispatch-copilot",
@@ -19,6 +19,6 @@
   ],
   "implementation": {
     "file": "implementation.mjs",
-    "sha256": "ca1dfd3de9c181ee4948c3d828057cf5b72bfc3e9c0d10c238c128784d3e880d"
+    "sha256": "460cbf623aad68b725fa44c18581b49a34b58b74f06e808756119780d8baf99f"
   }
 }
