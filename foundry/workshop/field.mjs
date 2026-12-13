@@ -5,18 +5,19 @@ import {db, runtime, interests, automation, bindings, world} from './runtime.mjs
 import {device, membership, task, event, receipt, hash} from './fixture.mjs';
 
 const {Objects} = await runtime('objects');
+const drill = process.env.TOC_HANDOFF_DRILL === '1';
 const client = device();
 const expected = Buffer.from('Bearer ' + process.env.TOC_EXERCISE_KEY);
 const routes = '/api/field/events/' + event.id;
 const fail = (status, message) => { throw Object.assign(new Error(message),{http:status}); };
-async function authorized(graph) {
+async function authorized(graph, communication=false) {
   const endpoint = await graph.read(client);
   const member = await graph.read(membership);
   const leg = await graph.read(task);
   if (endpoint.properties.client !== 'protocol_x' || endpoint.properties.suspended !== false ||
       endpoint.properties.membershipId !== membership.id || member.properties.suspended !== false ||
       member.properties.eventId !== event.id || leg.properties.eventId !== event.id ||
-      leg.properties.driverId !== member.properties.personId) fail(403,'Binding unavailable');
+      member.properties.personId !== 'driver-01' || (!communication && leg.properties.driverId !== member.properties.personId)) fail(403,'Binding unavailable');
   return leg;
 }
 
@@ -24,10 +25,19 @@ async function handle(request) {
   const token = Buffer.from(request.headers.authorization || '');
   if (token.length !== expected.length || !timingSafeEqual(token,expected)) fail(401,'Invalid exercise session');
   const {actor,model,graph,apply} = await world();
-  const leg = await authorized(graph);
+  const communication = drill && request.url === routes + '/messages';
+  const leg = await authorized(graph,communication);
+  const channel = 'desk-driver-01';
+  if (communication && request.method === 'GET') {
+    const result = await graph.query({type:'ChannelMessage',where:{eventId:event.id,subjectTransferLegId:task.id,channel},
+      select:['body','senderActor','sentAt'],limit:100});
+    if(result.cursor) fail(409,'Exercise capacity');
+    return {items:result.items.map(item=>item.properties).sort((a,b)=>a.sentAt.localeCompare(b.sentAt))};
+  }
   const target = {ontology_id:model.document.id,object_type:task.type,id:task.id};
   if (request.method === 'GET' && request.url === routes + '/inbox') {
-    return {tasks:[{ref:target, title:leg.properties.title, version:leg.revision,status:leg.properties.dispatchState}]};
+    return {tasks:[{ref:target, title:leg.properties.title, version:leg.revision,status:leg.properties.dispatchState,
+      ...(drill ? {candidate:leg.properties.pendingDriverId??null} : {})}]};
   }
   if (request.method !== 'POST') fail(404,'Not found');
   let buffer = '';
@@ -36,6 +46,25 @@ async function handle(request) {
     if (buffer.length > 4096) fail(413,'Large body');
   }
   const body = JSON.parse(buffer);
+  if (communication) {
+    if(typeof body.body!=='string' || !body.body.trim() || body.body.length>600 ||
+      !/^[a-f0-9-]{36}$/.test(body.nonce)) fail(422,'Invalid message');
+    const id=hash(JSON.stringify([client.id,body.nonce]));
+    const now=new Date().toISOString();
+    await apply('PostTransferChannelMessage',{id,event,subjectTransferLeg:task,channel,senderActor:'driver-01',
+      body:body.body.trim(),severity:'info',sentAt:now,sourceSystem:'synthetic',sourceId:id,occurredAt:now,recordedAt:now},id);
+    return {id};
+  }
+  if (drill && request.url === routes + '/release') {
+    if(body.revision!==leg.revision || !['driver-02','driver-03'].includes(body.candidate) ||
+       body.candidate!==leg.properties.pendingDriverId) fail(409,'Review handoff');
+    const id=hash(JSON.stringify([client.id,'release',body.revision,body.candidate]));
+    await bindings.actions.apply(actor,model,'ReleaseToDriver',{transfer:task,expectedRevision:body.revision,
+      previousDriver:{type:'Person',id:'driver-01'},driver:{type:'Person',id:body.candidate},
+      driverMembership:{type:'EventMembership',id:event.id+':'+body.candidate}},id,
+      async tx=>{await authorized(new Objects(db,model,actor,tx));});
+    return {id};
+  }
   if (request.url === routes + '/received') {
     if (body.task_id !== task.id || body.expected_version !== leg.revision || leg.properties.dispatchState !== 'assigned')
       fail(409,'Task changed');
@@ -72,7 +101,7 @@ const server = createServer(async (req,res)=>{
     res.end(JSON.stringify({detail:error.http ? error.message : 'Unconfirmed version or receipt'}));
   }
 });
-server.listen(18481,'127.0.0.1');
+server.listen(drill ? 18491 : 18481,'127.0.0.1');
 let running = false;
 async function pump() {
   if (running) return;

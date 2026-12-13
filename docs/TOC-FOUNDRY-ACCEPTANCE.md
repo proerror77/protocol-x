@@ -80,3 +80,21 @@ bash "$TOC_HOME/foundry/workshop/restore-check.sh"
 - 确认 Workshop、Operator 收件箱和 PostgreSQL 的 transfer ID、修订及状态一致。核实未完成的观察、异常和出站任务。已提交、传输成功、人员接单与任务交付分别记录。合成耗时 38 分钟只用于验证决策复盘。
 - 发现发布版本不一致、过期绑定或重复接单，立即停用该演练入口，保留原始任务与回执。禁止把 pending 数据导入生产，也不要启动连接实际服务的 Effects Worker。
 - 升级前保存数据库、输入快照、宿主版本、签名归档、安装清单及 overlay。恢复时在独立库安装 btree_gist 后读回。restore-check.sh 只验证数据库快照及副本升级，生产切换前仍需核对增量写入、外部数据和设备队列。
+
+## 可选的三人交接演练
+
+使用全新的本机合成 schema 和独立凭据。开关仅用于本机单用户演练，浏览器中的角色可自由切换。不要部署到共享网络。保持外部桥接和外发 worker 关闭。按照上面的环境说明准备本机数据库、引擎及 TOC_HOME，再在引擎根目录运行以下步骤。这里直接安装到独立 schema，无需替换原演练包。
+
+```sh
+export TOC_HANDOFF_DRILL=1 PORT=18490 PUBLIC_URL=http://127.0.0.1:18490
+for step in install seed handoff-seed; do
+  node --import tsx "$TOC_HOME/foundry/workshop/$step.mjs" || exit 1
+done
+node --import tsx "$TOC_HOME/foundry/workshop/gateway.mjs" --prebuilt
+# 在另一终端按相同配置启动独立现场适配器
+node --import tsx "$TOC_HOME/foundry/workshop/field.mjs"
+```
+
+保存安装输出中的 release 给独立 TOC Web 使用。演练任务为 hk-shuttle-01，初始司机 HK-01，HK-02、HK-03 为候选。RequestHandoff 保留原司机，可由 WithdrawHandoff 撤回。ReleaseToDriver 要求候选匹配并按版本原子更改司机关联与状态。现场适配器校验原司机，浏览器由本机模拟器校验所选角色。断联时保留待确认状态。新司机还须按新版本收件并接单。未实现跨任务排班冲突检查。演练使用 ChannelMessage 记录指挥席和司机的文字沟通，语音流不写入 Foundry。
+
+获准使用独立 Android 包时在 android 下构建，使用 `./gradlew -PtocExercise=true -PtocHandoff=true :exercise:assembleDebug :exercise:assembleDebugAndroidTest`。沿用上面的显式设备和用户核对流程，包名改为 com.mandonothing.ops.exercise.handoff 和同名 .test，端口为 18491，使用本次独立 TOC_EXERCISE_KEY 写入私有文件。不要覆盖原安装或改动 18481。HK-01 可通过测试包收发文字和刷新任务。接单仪器测试前需先将任务交给 HK-01 并保持 assigned，然后由指挥席发一条带随机编号的消息。测试包回传末八位编号，验证错误版本被拒绝、离线重试和接单幂等。另开指挥席核对消息、回执版本和新任务状态。

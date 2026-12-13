@@ -39,12 +39,16 @@ export async function compose(engine, root, dir) {
     decisionType:decision,observationType:outcome,observationSource:'OutcomeFeed',observationLink:'observation',
     adoptedFromLink:'adoptedFrom',matchFunction:'MatchTransferDecision',evaluateOutcomeFunction:'EvaluateTransferOutcome',
     maxPriorLessons:3,verifyWindowSeconds:7200,sandboxOnly:false}];
+  const drill = process.env.TOC_HANDOFF_DRILL === '1';
+  if (drill) (await import('./handoff.mjs')).handoff(doc);
   const model = new Ontology(doc);
   const pkg = {format:'eigos-ontology-package-v1', ontology:doc.id, version:doc.version,digest:model.digest,document:doc};
   const manifest = JSON.parse(await readFile(resolve(root,'manifest.json'),'utf8'));
   const implementation = await readFile(resolve(root,'implementation.mjs'),'utf8');
   const extensions = await readFile(resolve(root,'workshop/decisions.mjs'),'utf8');
-  const module = implementation.replace('export async function register()', 'async function registerBase()') + '\n' + extensions;
+  const module = implementation.replace('export async function register()', 'async function registerBase()') + '\n' + (drill
+    ? extensions.replace('  return base;', (await readFile(resolve(root,'workshop/handoff-handler.js'),'utf8')) + '\n  return base;')
+    : extensions);
   manifest.implementation.sha256 = createHash('sha256').update(module).digest('hex');
   manifest.definitionDigest = pkg.digest;
   await mkdir(dir,{recursive:true});

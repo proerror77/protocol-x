@@ -10,6 +10,12 @@ class OperatorTest {
     @Test fun acceptAndReplay() {
         runBlocking {
             val client = exerciseClient(InstrumentationRegistry.getInstrumentation().targetContext)
+            if (com.mandonothing.ops.exercise.BuildConfig.HANDOFF) {
+                val rows = client.messages()
+                val message = rows.getJSONObject(rows.length()-1)
+                assertEquals("desk", message.getString("senderActor"))
+                client.reply("S21 演练回执 " + message.getString("body").takeLast(8))
+            }
             val event = "hk-exercise"
             suspend fun read() = client.inbox(event).getJSONArray("tasks").getJSONObject(0)
             val task = read()
