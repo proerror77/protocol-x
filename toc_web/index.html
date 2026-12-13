@@ -26,6 +26,11 @@
     <div id="roster"></div>
     <div class="bar"><b id="contact"></b><a id="fieldLink" target="_blank" rel="noopener" hidden>打开现场端 ↗</a></div>
     <p id="handoffNote"></p><div id="handoff"></div>
+    <form id="fieldReport" hidden>
+      <b id="reportTitle"></b>
+      <label>实际行驶分钟 <input name="minutes" type="number" min="1" max="720" required></label>
+      <button>提交合成反馈</button>
+    </form>
     <div id="thread" aria-live="polite"></div>
     <form id="chat"><input id="compose" maxlength="600" autocomplete="off" placeholder="发送演练消息" aria-label="演练消息" required><button>发送</button></form>
     <div id="feedback" role="status"></div>
@@ -43,6 +48,7 @@
   </div>
   <nav aria-label="指挥视图">
     <button data-tab="task"><svg viewBox="0 0 24 24"><path d="M8 4H4v17h16V4h-4M8 2h8v5H8zM8 13l3 3 5-6"/></svg>任务</button>
+    <button id="scenarioTab" data-tab="scenario" hidden><svg viewBox="0 0 24 24"><path d="M12 21v-5L5 9V3m-3 3 3-3 3 3m4 10 7-7V3m-3 3 3-3 3 3"/></svg>研判</button>
     <button id="processTab" data-tab="process" hidden><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="5" rx="1"/><rect x="14" y="16" width="7" height="5" rx="1"/><path d="M6 8v7q0 3 3 3h5M10 5h5q3 0 3 3v8"/></svg>流程</button>
     <button data-tab="routes"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="3"/><circle cx="19" cy="19" r="3"/><path d="M8 5h9a3.5 3.5 0 010 7H7a3.5 3.5 0 000 7h9"/></svg>路线</button>
     <button data-tab="layers"><svg viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>图层</button>

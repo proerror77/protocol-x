@@ -13,7 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.opensky import OpenSky
 from .command import REVIEW, MACHINERY
-from . import routes
+from . import routes, decisions
 from app.route_planner import RouteInput, plan_route
 from app.travel_actions import HongKongPoint, NoRedirect
 
@@ -44,6 +44,11 @@ if DRILL:
 if REVIEW:
     FIELDS['TransferLeg'] += ' approvedRouteId'
     FIELDS['RouteImpact'] = routes.SUMMARY
+
+
+if MACHINERY and decisions.ENABLED:
+    FIELDS['TransferDecision'] += ' judgment scenarioId verifyBy'
+    FIELDS['TransferOutcome'] = 'decisionId actualMinutes observedAt'
 
 
 def read(url, token=None, payload=None):
@@ -97,10 +102,10 @@ def snapshot():
             log = pool.submit(query, 'TransferLegDispatchStateLog', where={'processId': key})
             receipts = pool.submit(query, 'FieldReceipt', where={'transferId': key})
             requirements = pool.submit(query, 'InformationRequirement', where={'transferId': key})
-            decisions = pool.submit(query, 'TransferDecision',
+            decision_rows = pool.submit(query, 'TransferDecision',
                                     **{'from': {'object': {'type':'TransferLeg','id':key},'link':'decisions'}})
             task.update(log=log.result(), receipts=receipts.result(), requirements=requirements.result(),
-                        decisions=decisions.result())
+                        decisions=decision_rows.result())
     for task in tasks:
         if REVIEW:
             board = routes.evaluate(read,GATEWAY,'ReadShuttleRouteBoard')
@@ -116,12 +121,19 @@ def snapshot():
             for row in task['receipts']:
                 row['client'] = source_label(row)
                 row.pop('endpointId', None)
+        if MACHINERY and decisions.ENABLED:
+            task['decisionDesk']=True
+            for record in task['decisions']:
+                if record['state']=='ready_for_review':
+                    points=query('TransferOutcome',where={'decisionId':record['id']})
+                    if len(points)==1:
+                        record['observation']=points[0]
         for decision in task['decisions']:
             outcome = decision.get('outcome')
             if outcome:
                 metrics = outcome.get('actualMetrics') or {}
                 decision['outcome'] = {
-                    'lesson': outcome.get('lesson'), 'reviewedAt': outcome.get('reviewedAt'),
+                    'assessment': outcome.get('assessment'), 'lesson': outcome.get('lesson'), 'reviewedAt': outcome.get('reviewedAt'),
                     'actualMetrics': {key: metrics[key] for key in ('expectedMinutes', 'actualMinutes', 'deltaMinutes')
                                       if key in metrics} or None,
                 }

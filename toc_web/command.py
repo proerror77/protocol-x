@@ -111,6 +111,10 @@ def register(app, query, read, gateway):
                        and r['status']=='received' for r in receipts)
         return task, people, received
 
+    from . import decisions
+    if MACHINERY and decisions.ENABLED:
+        decisions.register(app,read,state)
+
     @app.get('/api/drill/{actor}')
     def inbox(actor: str):
         try:
@@ -122,6 +126,8 @@ def register(app, query, read, gateway):
             if MACHINERY:
                 from .machinery import candidates, eligible, SUBJECT
                 task['candidates']=eligible(candidates(read,gateway,SUBJECT))
+            if MACHINERY and decisions.ENABLED and actor==task['driverId']:
+                task['feedback']=decisions.decision_for(query,task)
             return dict(task=task, people=people, received=received,
                         messages=sorted(messages, key=lambda m:m['sentAt']))
         except (OSError, ValueError, KeyError, TypeError):

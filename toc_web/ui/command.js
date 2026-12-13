@@ -1,3 +1,4 @@
+import {request} from './scenario.js';
 import {radio} from './radio.js';
 
 const $=id=>document.getElementById(id);
@@ -28,6 +29,12 @@ function select(id) {
 function draw() {
   const {task:t,people,received}=live;
   const old=t.driverId, next=t.pendingDriverId;
+  $('fieldReport').hidden=desk||!t.feedback;
+  if(!desk&&t.feedback) {
+    $('reportTitle').textContent='方案 '+t.feedback.selection+' · 预计 '+t.feedback.expectedMinutes+' 分钟';
+    if($('fieldReport').dataset.decision!==t.feedback.id) $('fieldReport').reset();
+    $('fieldReport').dataset.decision=t.feedback.id;
+  }
   const current=t.dispatchState==='acknowledged';
   const status=next?'等待 '+call(old)+' 确认停止':current?call(old)+' 已接单':
     t.dispatchState==='assigned'?call(old)+(received?' 已收到 · 待接单':' 待接收'):'已结束';
@@ -125,6 +132,21 @@ async function submit(action,target,text,revision) {
   } catch(e) {$('feedback').textContent=e.message||'请核实结果';}
   finally {busy=false;stamp=null;await refresh();}
 }
+$('fieldReport').onsubmit=async e=>{
+  e.preventDefault();
+  const t=live?.task;
+  if(desk||busy||!t?.feedback)return;
+  const actual=$('fieldReport').elements.minutes.valueAsNumber;
+  if(!confirm('确认向指挥席回报本次演练耗时 '+actual+' 分钟？'))return;
+  busy=true;$('command').inert=true;
+  $('feedback').textContent='正在提交观测…';
+  try {
+    await request('report/'+actor,{revision:t.revision,decision:t.feedback.id,
+      decisionRevision:t.feedback.decisionRevision,actual});
+    $('feedback').textContent='已回报 · 待指挥席核实';
+  } catch(err){$('feedback').textContent=err.message;}
+  finally{busy=false;stamp=null;await refresh();}
+};
 $('chat').onsubmit=e=>{
   e.preventDefault();
   const msg=$('compose').value.trim();

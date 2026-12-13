@@ -1,3 +1,4 @@
+import {scenarioPanel,restoreComparison,expireComparison} from './scenario.js';
 import {openTerrain,streetMap,streetCredit} from '/maps/terrain.js';
 import {processPanel} from './process.js';
 import {locations,timeline,routeChange} from './state.js';
@@ -59,7 +60,7 @@ function resetSky() {
   sky={status:'idle',aircraft:[]};
 }
 const status={assigned:'待接单',acknowledged:'已接单',declined:'已拒绝',completed:'已完成',cancelled:'已取消'};
-const names={process:'流程监控',evaluation:'AIP 评测',task:'接驳任务',routes:'路线规划',layers:'地图图层',tak:'现场协作',review:'决策复盘'};
+const names={scenario:'决策研判',process:'流程监控',evaluation:'AIP 评测',task:'接驳任务',routes:'路线规划',layers:'地图图层',tak:'现场协作',review:'决策复盘'};
 const sourceLabels={disabled:'未启用',unconfigured:'未配置',unavailable:'连接中断',configured:'已配置'};
 let custom=false;
 let snapshot=null, tak={state:'disabled',entities:[]}, selected, tab='task', past=null;
@@ -435,6 +436,7 @@ function open(name) {
   if (name!=='routes') cancelPick();
   if(name==='evaluation') readEvaluation();
   if(name==='process') refreshProcess();
+  if(name==='scenario') restoreComparison(render);
   render();
 }
 function cancelPick() {
@@ -472,6 +474,7 @@ function render() {
     document.body.classList.toggle('reviewing',blocked);
     window.dispatchEvent(new Event('commandvisibility'));
   }
+  $('scenarioTab').hidden=!t?.decisionDesk||!!past;
   $('processTab').hidden=!t?.candidates||!!past;
   $('evalTab').hidden=!t?.proposals||!!past;
   const pending=t?.proposals?.filter(p=>p.state==='pending').length||0;
@@ -528,6 +531,10 @@ function render() {
     return;
   }
   if (!t) {body.append(text('p','当前范围没有可见任务'));return;}
+  if(tab==='scenario' && t.decisionDesk) {
+    scenarioPanel(body,t,{render,sync,text,button,pair,group,time});
+    return;
+  }
   if(tab==='process' && t.candidates) {
     const visible=processData?.failed||processData?.revision===t.revision?processData:null;
     processPanel(body,visible,{time,text,pair,button,group,open,refreshProcess});
@@ -535,16 +542,39 @@ function render() {
   }
   if(tab==='evaluation' && t.proposals) {evaluationPanel(body,t);return;}
   if(tab==='review') {
+    for (const decision of [...t.decisions].sort((a,b)=>Date.parse(b.approvedAt)-Date.parse(a.approvedAt))) {
+      const meta=decision.judgment?.expectedMetrics;
+      const heading=decision.name+(meta?.selection?' · 方案 '+meta.selection:'');
+      const section=group(heading,text('small',time(decision.approvedAt,true)+' · 审批记录'));
+      if(meta?.pickupAt) {
+        section.append(pair('计划出发',time(meta.pickupAt,true)),text('p',decision.judgment.reason),
+          text('small','Scenario '+decision.scenarioId.slice(0,8)+' · v'+meta.taskRevision));
+      }
+      if(meta?.evidenceId && /^[a-f0-9-]{36}$/.test(meta.evidenceId)) {
+        const inspect=button('核对原始研判',async()=>{
+          inspect.disabled=true;
+          try {
+            const response=await fetch('/api/decisions/comparison/'+meta.evidenceId,{cache:'no-store'});
+            if(!response.ok) throw Error();
+            const evidence=await response.json();
+            if(!evidence.plan.options.some(o=>o.id===decision.scenarioId&&o.code===meta.selection)) throw Error();
+            inspect.replaceWith(text('p','规则建议 '+(evidence.plan.preferred||'暂缓')+' · 模型建议 '+
+              (evidence.advice?.pick||'无')+' · 人工选择 '+meta.selection),
+              text('p',evidence.advice?.reason||'仅规则分析'),text('small','Agent 事件 '+evidence.agentEvent.slice(0,8)));
+          } catch {inspect.textContent='原会话证据不可用';}
+        });
+        section.append(inspect);
+      }
+      const m=decision.outcome?.actualMetrics;
+      if(m) section.append(pair('预计用时',m.expectedMinutes+' 分钟'),pair('合成观测',m.actualMinutes+' 分钟'),
+        text('div','差异 '+m.deltaMinutes+' 分钟','stat'),text('p',decision.outcome.lesson));
+      else if(t.decisionDesk) section.append(button(decision.state==='ready_for_review'?'去复核现场回报':'查看反馈状态',()=>open('scenario')));
+      body.append(section);
+    }
     for(const item of t.proposals||[]) {
       body.append(group('路线 '+item.id.slice(0,8), pair('当前状态',label[item.state]),
         pair('提交时任务','v'+item.taskRevision),pair('距离 / 用时',(item.meters/1000).toFixed(1)+' km / '+Math.ceil(item.seconds/60)+' 分钟'),
         text('small',time(item.plannedAt,true)+' · '+(item.reviewedAt?'已审阅 '+time(item.reviewedAt):'未审阅'))));
-    }
-    for (const decision of t.decisions) {
-      body.append(group(decision.name,text('p',time(decision.approvedAt,true)+' · 审批记录')));
-      const m=decision.outcome?.actualMetrics;
-      if(m) body.append(pair('预计用时',m.expectedMinutes+' 分钟'),pair('合成观测',m.actualMinutes+' 分钟'),
-        text('div','差异 '+m.deltaMinutes+' 分钟','stat'),text('p',decision.outcome.lesson));
     }
     if(!t.decisions.length && !t.proposals?.length) body.append(text('p','暂无决策记录'));
     return;
@@ -595,6 +625,7 @@ function render() {
   body.append(text('small',t.id+'  /  v'+t.revision),text('h3',t.title),pair('任务状态',status[t.dispatchState]||t.dispatchState,'ok'),
     pair('计划接驳',t.pickupAt?time(t.pickupAt,true):'未定'),pair('司机呼号',driver?.callsign),pair('车辆',vehicle?.callsign),
     pair('现场位置',t.driverId && visibleTak().some(p=>p.personId===t.driverId)?'有观测':'待核实'));
+  if(t.decisionDesk) body.append(button(t.decisions.some(d=>d.state==='ready_for_review')?'现场已反馈 · 去复核':'比较接驳方案',()=>open('scenario'),'process-link'));
   if(t.candidates) body.append(button(t.pendingDriverId?'交接待确认 · 查看流程':'查看流程与等待时间',()=>open('process'),'process-link'));
   if(t.proposals) body.append(pair('地图路线',selectedPlan()?label[selectedPlan().state]:'规划预览'));
   if(from && to) body.append(group('接驳路线',
@@ -651,6 +682,7 @@ function tick() {
   $('clock').textContent=time(Date.now())+' HKT';
   if (document.hidden) return;
   if (snapshot && !past) {
+    if(tab==='scenario'&&expireComparison()) render();
     if(Date.now()-lastProcess>=4000) refreshProcess();
     refreshSky();
     let expired=false;
