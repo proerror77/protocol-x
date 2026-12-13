@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "TocOperations",
-  "version": "3.0.3",
-  "digest": "6275214c6ffefcbb45151b6394e507600022a87effb1309a55c6014bd2d11539",
+  "version": "3.1.0",
+  "digest": "f64d64ef1722ceb53bfd213941b82f49f08bddea5d3c717a5c9d53df691435e9",
   "document": {
     "id": "TocOperations",
-    "version": "3.0.3",
+    "version": "3.1.0",
     "sharedProperties": [
       {
         "apiName": "eventId",
@@ -727,6 +727,111 @@
       }
     ],
     "objectTypes": [
+      {
+        "apiName": "InformationRequirement",
+        "displayName": "Transfer information requirement",
+        "description": "One time-bounded question about a transfer, with a source and a review owner",
+        "primaryKey": "id",
+        "titleProperty": "question",
+        "interfaces": {},
+        "properties": {
+          "id": {
+            "description": "Requirement identifier",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "transferId": {
+            "description": "Transfer under observation",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "question": {
+            "description": "Question to keep answered",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "owner": {
+            "description": "Role responsible for missing evidence",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "source": {
+            "description": "Allowed observation source",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "fallback": {
+            "description": "Authorized secondary source",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "maxAgeSeconds": {
+            "description": "Maximum acceptable observation age",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true
+          },
+          "deadline": {
+            "description": "Stop monitoring at this instant",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "status": {
+            "description": "Evidence coverage",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "missing",
+                "satisfied",
+                "expired",
+                "conflict",
+                "cancelled"
+              ]
+            }
+          },
+          "evidenceDigest": {
+            "description": "Dependency fingerprint",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "validUntil": {
+            "description": "Latest instant this evidence may be used",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "nextCheck": {
+            "description": "Next observation check",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          }
+        }
+      },
       {
         "apiName": "Event",
         "displayName": "Operational Event",
@@ -3342,6 +3447,20 @@
     ],
     "linkTypes": [
       {
+        "apiName": "RequirementTransfer",
+        "description": "Evidence needed by a specific transfer",
+        "from": {
+          "type": "InformationRequirement",
+          "name": "transfer",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TransferLeg",
+          "name": "requirements",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "EventVenueSite",
         "description": "Primary venue Site of an operational Event",
         "from": {
@@ -4339,6 +4458,244 @@
       }
     ],
     "actionTypes": [
+      {
+        "apiName": "OpenInformationRequirement",
+        "description": "Start monitoring one question for a transfer",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "transfer": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "question": {
+              "type": "string",
+              "minLength": 1
+            },
+            "owner": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fallback": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxAgeSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "deadline": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "id",
+            "transfer",
+            "question",
+            "owner",
+            "source",
+            "fallback",
+            "maxAgeSeconds",
+            "deadline"
+          ]
+        },
+        "objectParameters": {
+          "transfer": "TransferLeg"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "InformationRequirement",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "transferId": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              },
+              "question": {
+                "parameter": "question"
+              },
+              "owner": {
+                "parameter": "owner"
+              },
+              "source": {
+                "parameter": "source"
+              },
+              "fallback": {
+                "parameter": "fallback"
+              },
+              "maxAgeSeconds": {
+                "parameter": "maxAgeSeconds"
+              },
+              "deadline": {
+                "parameter": "deadline"
+              },
+              "status": {
+                "literal": "missing"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "RequirementTransfer",
+            "from": {
+              "type": "InformationRequirement",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "TransferLeg",
+              "id": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "InformationRequirement",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "AssessInformationRequirement",
+        "description": "Bind the current evidence and next check to a revision",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requirement": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "missing",
+                "satisfied",
+                "expired",
+                "conflict",
+                "cancelled"
+              ]
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "validUntil": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "nextCheck": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "requirement",
+            "expectedRevision",
+            "status",
+            "evidenceDigest",
+            "validUntil",
+            "nextCheck"
+          ]
+        },
+        "objectParameters": {
+          "requirement": "InformationRequirement"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "requirement"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "properties": {
+              "status": {
+                "parameter": "status"
+              },
+              "evidenceDigest": {
+                "parameter": "evidenceDigest"
+              },
+              "validUntil": {
+                "parameter": "validUntil"
+              },
+              "nextCheck": {
+                "parameter": "nextCheck"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "InformationRequirement",
+          "id": {
+            "parameter": "requirement",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
       {
         "apiName": "CreateEvent",
         "description": "Create an operational Event (golf, conference, or custom)",

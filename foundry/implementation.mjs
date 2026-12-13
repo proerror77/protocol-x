@@ -245,25 +245,18 @@ export async function register() {
       const note = typeof raw.note === 'string' ? raw.note.slice(0, 300) : '';
       return { strategy, note };
     },
-    async inspect(_context, scenario) {
-      return {
-        scenarioId: scenario?.id ?? null,
-        revision: scenario?.revision ?? null,
-        requiresHumanDispatcher: true,
-      };
+    async inspect({ review }) {
+      return { scenarioId: review.id, revision: review.revision, requiresHumanDispatcher: true };
     },
-    async capture(_context, scenario, decision) {
-      return {
-        capturedAt: new Date().toISOString(),
-        scenarioId: scenario?.id ?? null,
-        decision: decision ?? { strategy: 'approved', note: '' },
-      };
-    },
-    async validateApproval(_context, scenario, decision) {
-      if (!scenario) throw new Error('Missing Scenario for approval validation');
-      if (decision && typeof decision.note === 'string' && decision.note.length > 300) {
-        throw new Error('Approval note exceeds 300 characters');
+    async capture({ owner, reviewer }, decision) {
+      if (owner === reviewer.principal.owner || decision.strategy === 'wait') {
+        throw new Error('An independent affirmative review is required');
       }
+    },
+    async validateApproval({ owner, reviewer, review }) {
+      return Boolean(owner && reviewer?.principal?.owner && reviewer.principal.owner !== owner
+        && review?.id && Number.isSafeInteger(review.revision) && review.revision > 0
+        && /^[a-f0-9]{64}$/.test(review.snapshot));
     },
   };
 

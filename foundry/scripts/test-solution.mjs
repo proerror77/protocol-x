@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Unit tests for TOC Foundry Solution (`TocOperations@3.0.3`) implementation handlers,
+ * Unit tests for TOC Foundry Solution (`TocOperations@3.1.0`) implementation handlers,
  * Ontology v3.0.0 schema contracts, lint rules, Scenario decisions, and manifest/package digests.
  */
 import assert from 'node:assert/strict';
@@ -21,7 +21,7 @@ async function main() {
   assert.equal(manifest.format, 'ontology-installation-v1');
   assert.equal(pkg.format, 'eigos-ontology-package-v1');
   assert.equal(pkg.ontology, 'TocOperations');
-  assert.equal(pkg.version, '3.0.3');
+  assert.equal(pkg.version, '3.1.0');
   assert.equal(manifest.definitionDigest, pkg.digest);
   assert.equal(
     createHash('sha256').update(implBytes).digest('hex'),
@@ -42,6 +42,7 @@ async function main() {
     'Site',
     'Room',
     'Flight',
+    'InformationRequirement',
     'FlightObservation',
     'TakObservation',
     'TransferLeg',
@@ -300,7 +301,7 @@ async function main() {
     globalThis.fetch = originalFetch;
   }
 
-  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.0.3)');
+  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.1.0)');
 }
 
 main().catch((err) => {

@@ -250,7 +250,7 @@ function makeScenarioReviewAction(apiName, description, fields, requiredFields, 
 
 export const tocOntologyDocument = {
   id: 'TocOperations',
-  version: '3.0.3',
+  version: '3.1.0',
 
   // ===========================================================================
   // R5 — Shared Properties & Value Types
@@ -519,6 +519,26 @@ export const tocOntologyDocument = {
   // R2 & R3 — ObjectTypes (17 Domain/Join + 3 ProcessLog + Scenario = 21)
   // ===========================================================================
   objectTypes: [
+    {
+      apiName: 'InformationRequirement', displayName: 'Transfer information requirement',
+      description: 'One time-bounded question about a transfer, with a source and a review owner',
+      primaryKey: 'id', titleProperty: 'question', interfaces: {},
+      properties: {
+        id: textProp('Requirement identifier'),
+        transferId: textProp('Transfer under observation'),
+        question: textProp('Question to keep answered'),
+        owner: textProp('Role responsible for missing evidence'),
+        source: textProp('Allowed observation source'),
+        fallback: textProp('Authorized secondary source'),
+        maxAgeSeconds: intProp('Maximum acceptable observation age', 1),
+        deadline: dateTimeProp('Stop monitoring at this instant', true),
+        status: { description: 'Evidence coverage', required: true,
+          schema: { type: 'string', enum: ['missing', 'satisfied', 'expired', 'conflict', 'cancelled'] } },
+        evidenceDigest: textProp('Dependency fingerprint', false),
+        validUntil: dateTimeProp('Latest instant this evidence may be used'),
+        nextCheck: dateTimeProp('Next observation check'),
+      },
+    },
     // 1. Event
     {
       apiName: 'Event',
@@ -1254,6 +1274,11 @@ export const tocOntologyDocument = {
   // R1 & R2 — LinkTypes (35 total: 32 domain/join/M2M + 3 ProcessLog)
   // ===========================================================================
   linkTypes: [
+    {
+      apiName: 'RequirementTransfer', description: 'Evidence needed by a specific transfer',
+      from: { type: 'InformationRequirement', name: 'transfer', cardinality: 'one' },
+      to: { type: 'TransferLeg', name: 'requirements', cardinality: 'many' },
+    },
     // Event & Global Asset links
     {
       apiName: 'EventVenueSite',
@@ -1647,6 +1672,47 @@ export const tocOntologyDocument = {
   // R6 — Actions (Explicit business intent, ObjectRef params, full guards)
   // ===========================================================================
   actionTypes: [
+    {
+      apiName: 'OpenInformationRequirement', description: 'Start monitoring one question for a transfer',
+      parameters: { type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', minLength: 1 }, transfer: objectRefJsonSchema,
+          question: { type: 'string', minLength: 1 }, owner: { type: 'string', minLength: 1 },
+          source: { type: 'string', minLength: 1 }, fallback: { type: 'string', minLength: 1 },
+          maxAgeSeconds: { type: 'integer', minimum: 1 }, deadline: { type: 'string', format: 'date-time' },
+        },
+        required: ['id', 'transfer', 'question', 'owner', 'source', 'fallback', 'maxAgeSeconds', 'deadline'],
+      },
+      objectParameters: { transfer: 'TransferLeg' }, submissionCriteria: [],
+      rules: [
+        { op: 'createObject', object: { type: 'InformationRequirement', id: input('id') },
+          properties: { id: input('id'), transferId: inputPath('transfer', 'id'),
+            question: input('question'), owner: input('owner'), source: input('source'),
+            fallback: input('fallback'), maxAgeSeconds: input('maxAgeSeconds'),
+            deadline: input('deadline'), status: lit('missing') } },
+        { op: 'addLink', link: 'RequirementTransfer',
+          from: { type: 'InformationRequirement', id: input('id') },
+          to: { type: 'TransferLeg', id: inputPath('transfer', 'id') } },
+      ],
+      result: { type: 'InformationRequirement', id: input('id') },
+    },
+    {
+      apiName: 'AssessInformationRequirement', description: 'Bind the current evidence and next check to a revision',
+      parameters: { type: 'object', additionalProperties: false,
+        properties: {
+          requirement: objectRefJsonSchema, expectedRevision: { type: 'integer', minimum: 1 },
+          status: { type: 'string', enum: ['missing', 'satisfied', 'expired', 'conflict', 'cancelled'] },
+          evidenceDigest: snapshotSchema, validUntil: { type: 'string', format: 'date-time' },
+          nextCheck: { type: 'string', format: 'date-time' },
+        },
+        required: ['requirement', 'expectedRevision', 'status', 'evidenceDigest', 'validUntil', 'nextCheck'],
+      },
+      objectParameters: { requirement: 'InformationRequirement' }, submissionCriteria: [],
+      rules: [{ op: 'editObject', object: input('requirement'), expectedRevision: input('expectedRevision'),
+        properties: { status: input('status'), evidenceDigest: input('evidenceDigest'),
+          validUntil: input('validUntil'), nextCheck: input('nextCheck') } }],
+      result: { type: 'InformationRequirement', id: inputPath('requirement', 'id') },
+    },
     // ----- Event & Global Assets -----
     {
       apiName: 'CreateEvent',
