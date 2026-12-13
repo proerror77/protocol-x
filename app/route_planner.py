@@ -21,13 +21,15 @@ def positive(value):
     return type(value) in (float, int) and 0 < value < 1e8
 
 
-def plan_route(body):
+def plan_route(body, *, via: HongKongPoint | None = None):
     port = os.getenv("OPS_HK_OSRM_PORT", "")
     if not port.isdecimal() or len(port) > 5 or not 1024 <= int(port) <= 65535:
         raise HTTPException(503, "香港路网尚未启用")
-    points = ";".join(f"{p.longitude:.6f},{p.latitude:.6f}" for p in [body.origin, body.destination])
+    stops = [body.origin, via, body.destination] if via else [body.origin, body.destination]
+    points = ";".join(f"{p.longitude:.6f},{p.latitude:.6f}" for p in stops)
+    radiuses = "300;800;300" if via else "300;300"
     url = (f"http://127.0.0.1:{int(port)}/route/v1/driving/{points}"
-           "?geometries=geojson&overview=full&alternatives=true&radiuses=300;300")
+           f"?geometries=geojson&overview=full&alternatives=true&radiuses={radiuses}")
     try:
         with build_opener(ProxyHandler({}), NoRedirect()).open(url, timeout=4) as response:
             data = json.loads(response.read(2_000_000))

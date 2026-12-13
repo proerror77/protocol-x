@@ -221,7 +221,11 @@ def create_app(db_path=None):
         with store.connect() as conn:
             event_and_definition(conn, event_id, definitions)
         response.headers["Cache-Control"] = "private, no-store"
-        return plan_route(body)
+        plan = plan_route(body)
+        if getattr(app.state, "storm_enabled", False):
+            for option in plan["routes"]:
+                option["digest"] = hashlib.sha256(dump(option).encode()).hexdigest()
+        return plan
 
     opensky = OpenSky()
 

@@ -10,6 +10,7 @@ export function routePlanner({ panel, api, context, change, fit }) {
   function clearResult(message) {
     active?.abort();
     active = result = null;
+    button('impact').hidden = true;
     choices.hidden = true;
     choices.replaceChildren();
     summary.textContent = message;
@@ -35,6 +36,8 @@ export function routePlanner({ panel, api, context, change, fit }) {
   function pointObject([latitude, longitude]) { return { latitude, longitude }; }
   function display() {
     const route = result.routes[selected];
+    button('impact').hidden = !(context().bootstrap?.route_impacts && route.digest);
+    button('impact').disabled = false;
     summary.textContent = `${(route.meters/1000).toFixed(1)} 公里 · 约 ${Math.ceil(route.seconds/60)} 分钟`;
     other.textContent = (tracking ? '跟随任务 · ' : '') + new Date(result.planned_at).toLocaleTimeString('zh-CN') +
       ' · OSRM / © OpenStreetMap contributors · 未计实时拥堵';
@@ -97,6 +100,25 @@ export function routePlanner({ panel, api, context, change, fit }) {
       plan();
     }
   }
+  button('impact').onclick = async () => {
+    const route = result?.routes[selected];
+    if (!route?.digest || !context().bootstrap?.route_impacts || Date.now() >= expires) return;
+    button('impact').disabled = true;
+    other.textContent = '正在核对路网并建立独立的 MDN 演练任务…';
+    try {
+      const drill = await api('/api/drills/storm', {
+        method: 'POST',
+        body: JSON.stringify({
+          origin: pointObject(origin), destination: pointObject(destination), route_digest: route.digest,
+        }),
+      });
+      if (route === result?.routes[selected]) location.assign('/static/storm.html?run=' + encodeURIComponent(drill.run));
+    } catch (error) {
+      if (route !== result?.routes[selected]) return;
+      other.textContent = error.message;
+      button('impact').disabled = false;
+    }
+  };
   button('follow').onclick = () => {
     if (!task) return;
     start([task.latitude, task.longitude]);
