@@ -29,7 +29,7 @@ export const streetCredit = '© Esri, HERE, Garmin, OpenStreetMap contributors';
 const gray = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
 const credit = '© Esri, Maxar, Earthstar Geographics, GIS User Community';
 
-export async function openTerrain(host, { center, zoom, signal, onError, onPick, onSelect, street=false }) {
+export async function openTerrain(host, { center, zoom, signal, onError, onPick, onSelect, onReady, street=false }) {
   ready ??= resources().catch(e => { ready = null; throw e; });
   const { C, hk } = await ready;
   signal.throwIfAborted();
@@ -69,6 +69,7 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
   const scene = widget.scene;
   const camera = scene.camera;
   scene.globe.tileLoadProgressEvent.addEventListener(count => {
+    if (!signal.aborted && count===0 && scene.globe.tilesLoaded) onReady?.();
     if (!signal.aborted) info('loading').textContent = count ? '地形与影像加载中 · ' + count : '';
   });
   scene.globe.maximumScreenSpaceError = 3;
@@ -90,6 +91,7 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
   const layers = scene.imageryLayers;
   let base, radar, lastRadar, satellite = true;
   function setStreet(value) {
+    if (value===street) return;
     street=value;
     setBase();
     scene.requestRender();

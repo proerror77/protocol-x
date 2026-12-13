@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 
 from app.pilot import MediaSettings, PilotSettings, PressInput, pilot_lifespan
 from app.ptt import FloorBusy, LeaseExpired
-from .command import DRIVERS, DESK, ORIGIN, EVENT
+from .command import DRIVERS, DESK, ORIGIN, EVENT, REVIEW
 
 
 @asynccontextmanager
@@ -50,7 +50,7 @@ def register_radio(app, root):
             raise HTTPException(403)
         if not getattr(app.state, 'open_field_media', None):
             raise HTTPException(503, '未配置本机 LiveKit')
-        media, floor = app.state.open_field_media('toc-drill-'+person, EVENT, 'ptt')
+        media, floor = app.state.open_field_media(('toc-review-' if REVIEW else 'toc-drill-')+person, EVENT, 'ptt')
         return actor, media, floor
 
     @app.post(path+'/join')

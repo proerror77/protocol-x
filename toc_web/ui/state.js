@@ -29,6 +29,12 @@ export function timeline(task) {
     note:'任务状态变更 · ' + step.action});
   for (const item of task.receipts) rows.push({id:'receipt-'+item.id,at:item.receivedAt,title:'设备收到',
     note:(item.client||'设备')+' 确认接收 v' + item.taskRevision + '，人员接单需另行确认。'});
+  for (const plan of task.proposals||[]) {
+    const note='任务 v'+plan.taskRevision+' · '+(plan.meters/1000).toFixed(1)+' km · '+plan.id.slice(0,8);
+    rows.push({id:'propose-'+plan.id,at:plan.plannedAt,title:'路线提交',note});
+    if(plan.reviewedAt) rows.push({id:'review-'+plan.id,at:plan.reviewedAt,
+      title:plan.reviewState==='approved'?'路线批准':'路线驳回',note:note+' · 无现场下发'});
+  }
   for (const item of task.decisions) {
     rows.push({id:'decision-'+item.id,at:item.approvedAt,title:'方案批准',note:item.name});
     if (item.outcome) rows.push({id:'outcome-'+item.id,at:item.outcome.reviewedAt,title:'结果复盘',note:item.outcome.lesson});

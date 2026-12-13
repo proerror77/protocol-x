@@ -14,7 +14,8 @@ TASK = 'hk-shuttle-01'
 EVENT = 'hk-exercise'
 DRIVERS = ('driver-01', 'driver-02', 'driver-03')
 DESK = 'desk'
-ORIGIN = 'http://127.0.0.1:8457'
+REVIEW = os.environ.get('TOC_ROUTE_REVIEW') == '1' and os.environ.get('TOC_HANDOFF_DRILL') == '1'
+ORIGIN = 'http://127.0.0.1:8458' if REVIEW else 'http://127.0.0.1:8457'
 lock = Lock()
 
 

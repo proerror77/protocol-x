@@ -58,7 +58,7 @@ function resetSky() {
   sky={status:'idle',aircraft:[]};
 }
 const status={assigned:'待接单',acknowledged:'已接单',declined:'已拒绝',completed:'已完成',cancelled:'已取消'};
-const names={task:'接驳任务',routes:'路线规划',layers:'地图图层',tak:'现场协作',review:'决策复盘'};
+const names={evaluation:'AIP 评测',task:'接驳任务',routes:'路线规划',layers:'地图图层',tak:'现场协作',review:'决策复盘'};
 const sourceLabels={disabled:'未启用',unconfigured:'未配置',unavailable:'连接中断',configured:'已配置'};
 let custom=false;
 let snapshot=null, tak={state:'disabled',entities:[]}, selected, tab='task', past=null;
@@ -166,12 +166,22 @@ async function switchMap(use3d) {
   const controller=new AbortController();
   mode=controller;
   $('globe').hidden=!use3d;
+  $('globe').classList.toggle('warming',use3d);
+  $('mapLoading').hidden=!use3d;
   $('dim').textContent=use3d?'2D':'3D';
   if (!use3d) {
     if (prior) map.setView(prior.center,prior.zoom,{animate:false});
     map.invalidateSize();
     return;
   }
+  const ready=()=>{
+    if(controller.signal.aborted) return;
+    clearTimeout(deadline);
+    $('globe').classList.remove('warming');
+    $('mapLoading').hidden=true;
+  };
+  const deadline=setTimeout(()=>failed(),30000);
+  controller.signal.addEventListener('abort',()=>clearTimeout(deadline),{once:true});
   const failed=()=>{
     if (!controller.signal.aborted) {
       switchMap(false);
@@ -181,7 +191,7 @@ async function switchMap(use3d) {
   try {
     const center=map.getCenter();
     const next=await openTerrain($('globe'),{center:[center.lat,center.lng],zoom:map.getZoom(),
-      street,signal:controller.signal,onError:()=>queueMicrotask(failed),onSelect:selectPin,onPick:pick});
+      street,onReady:ready,signal:controller.signal,onError:()=>queueMicrotask(failed),onSelect:selectPin,onPick:pick});
     if (controller.signal.aborted) return;
     viewer=next;
     viewer.setStreet(street);
@@ -191,6 +201,9 @@ async function switchMap(use3d) {
     if (route) fit();
   } catch {failed();}
 }
+$('flat').addEventListener('pointerdown',()=>{
+  if ($('globe').classList.contains('warming')) switchMap(false);
+},{capture:true});
 $('dim').onclick=()=>switchMap($('globe').hidden);
 $('fit').onclick=fit;
 for(const [id,dir] of [['zoomIn',1],['zoomOut',-1]]) $(id).onclick=()=>viewer?viewer.zoomBy(dir):map.setZoom(map.getZoom()+dir);
@@ -220,16 +233,18 @@ async function plan(from,to,autoFit=true,manual=false,through=null) {
   try {
     const r=await fetch('/api/route',{method:'POST',headers:{'Content-Type':'application/json'},
       signal:AbortSignal.any([active.signal,AbortSignal.timeout(6000)]),
-      body:JSON.stringify({origin:point(from),destination:point(to),via:through?point(through):null})});
+      body:JSON.stringify({origin:point(from),destination:point(to),via:through?point(through):null,
+        revision:task()?.proposals && JSON.stringify([from,to])===JSON.stringify(endpoints())?task().revision:null})});
     const data=await r.json();
     if (!r.ok) throw new Error(typeof data.detail==='string'?data.detail:'请选择香港路网内的道路');
     if (active.signal.aborted) return;
     const best=data.routes[0];
-    route={...best,line:best.coordinates.map(([lon,lat])=>[lat,lon]),planned:data.planned_at,alternatives:data.routes};
+    route={...best,requestedVia:through,line:best.coordinates.map(([lon,lat])=>[lat,lon]),planned:data.planned_at,alternatives:data.routes};
     via=best.via||null;
     if(!manual) baseline=route;
     routeExpires=Date.now()+data.ttl_seconds*1000;
     route.expires=routeExpires;
+    route.requestId=crypto.randomUUID();
     planText='';
     drawLine();
     if (autoFit) fit();
@@ -263,19 +278,140 @@ function pick(point) {
   return true;
 }
 map.on('click',e=>pick([e.latlng.lat,e.latlng.lng]));
+let submitting=false, nextRefresh=false;
+const label={approved:'已批准 · 未下发',pending:'待审阅',expired:'已过期',superseded:'任务已变化',rejected:'已驳回'};
+const currentPlan=()=>task()?.proposals?.find(p=>p.state==='approved');
+const selectedPlan=()=>task()?.proposals?.find(p=>p.id===route?.proposal);
+async function reviewAction(path,data) {
+  if (submitting || past || !task()) return;
+  submitting=true;render();
+  try {
+    const r=await fetch('/api/route-proposals'+path,{method:'POST',headers:{
+      'Content-Type':'application/json','X-Toc-Drill':'synthetic'},body:JSON.stringify(data),
+      signal:AbortSignal.timeout(8000)});
+    const result=await r.json();
+    if(!r.ok) throw Error(typeof result.detail==='string'?result.detail:'提交内容不完整');
+    flash('Foundry · '+label[result.reviewState]);
+  } catch(e) {flash(e.message);}
+  finally {submitting=false;render();sync();}
+}
+async function loadProposal(item,autoFit=true) {
+  if(!item || past || !['approved','pending'].includes(item.state)) return;
+  const saved=baseline;
+  clearPlan();
+  baseline=saved;
+  const active=routeRequest=new AbortController();
+  planText='读取 Foundry 路线…';render();
+  try {
+    const r=await fetch('/api/route-proposals/'+item.id,{signal:AbortSignal.any([active.signal,AbortSignal.timeout(5000)])});
+    const data=await r.json();
+    if(active.signal.aborted) return;
+    if(!r.ok || data.revision!==task()?.revision || data.digest!==item.routeDigest ||
+        Date.parse(item.validUntil)<=Date.now()) throw Error('方案已变化，请重新同步');
+    [origin,target]=endpoints();
+    const best=data.route;
+    via=best.via||null;
+    layers.route=true;
+    routeExpires=Date.parse(item.validUntil);
+    route={...best,line:best.coordinates.map(([lon,lat])=>[lat,lon]),planned:item.plannedAt,
+      digest:data.digest,expires:routeExpires,proposal:item.id,alternatives:[]};
+    custom=item.state!=='approved';
+    if(!custom) baseline=route;
+    planText='';
+    drawLine();
+    if(autoFit) fit();
+  } catch(e) {
+    if(!active.signal.aborted) planText=e.message;
+  } finally {
+    if(routeRequest===active) {routeRequest=null;render();}
+  }
+}
+function routePanel(t,body) {
+  const plans=t.proposals;
+  if(!plans) return;
+  const selected=selectedPlan();
+  const pending=plans.filter(p=>p.state==='pending');
+  const active=currentPlan();
+  const action=(name,fn,cls='')=>{
+    const el=button(name,fn,cls);
+    el.disabled=submitting||!!routeRequest||picking||editing;
+    return el;
+  };
+  const panel=text('article','','route-review');
+  panel.append(text('b','路线审阅　/　任务 v'+t.revision));
+  if(t.pendingDriverId || t.dispatchState!=='acknowledged') {
+    panel.append(text('p','交接中或尚未接单，暂不可提交。','warn'));
+  } else if(selected?.state==='pending') {
+    const decide=decision=>{
+      if(confirm((decision==='approve'?'批准':'驳回')+'此路线？仅写入演练记录，不会通知现场。'))
+        reviewAction('/'+selected.id,{revision:selected.revision,decision});
+    };
+    panel.append(text('p','正在审阅 '+selected.id.slice(0,8)+' · '+time(selected.validUntil)+' 失效','warn'),
+      action('批准路线',()=>decide('approve'),'approve'),action('驳回',()=>decide('reject')));
+  } else if(route?.digest && !selected && !pending.some(p=>p.routeDigest===route.digest)) {
+    if(JSON.stringify([origin,target])===JSON.stringify(endpoints())) {
+      const viaPoint=route.requestedVia;
+      panel.append(action('提交路线审阅',()=>reviewAction('',{revision:t.revision,digest:route.digest,nonce:route.requestId,
+        via:viaPoint?{latitude:viaPoint[0],longitude:viaPoint[1]}:null}),'approve'));
+    } else panel.append(text('p','自选起终点仅供预览。请按任务重算后添加途经点。','warn'));
+  }
+  if(active) panel.append(pair('已批准 · 未下发',time(active.validUntil)+' 到期','ok'));
+  for (const item of pending) {
+    if(item.id!==selected?.id) panel.append(action('查看方案 · '+(item.meters/1000).toFixed(1)+' km · '+time(item.plannedAt),
+      ()=>loadProposal(item),'inspect'));
+  }
+  if(active && active.id!==selected?.id) panel.append(action('返回已批准路线',()=>loadProposal(active)));
+  if(!pending.length && !active) panel.append(text('p','当前无有效批准路线 · 地图仅供预览'));
+  body.append(panel);
+}
+
 function selectTask(id) {
   selected=id;
   past=null;
   clearPlan();
   const [from,to]=endpoints();
   routeKey=JSON.stringify([id,task()?.revision,from,to]);
-  if (from && to) plan(from,to);
+  if (currentPlan()) loadProposal(currentPlan());
+  else if (from && to) plan(from,to);
   drawPins(); render();
+}
+let evidence;
+async function readEvaluation() {
+  evidence=null;render();
+  try {
+    const res=await fetch('/api/route-evaluation',{cache:'no-store',signal:AbortSignal.timeout(6500)});
+    if(!res.ok) throw Error();
+    evidence=await res.json();
+  } catch {evidence={state:'unavailable'};}
+  if(tab==='evaluation') render();
+}
+function evaluationPanel(body,t) {
+  const stages={preview:'路线预览',review:'待审阅',approved:'已批准',handoff:'人员交接',awaiting_acceptance:'待接单'};
+  body.append(text('small','TocOperations · '+snapshot.release.slice(0,10)),
+    group('Foundry Functions',pair('任务 v'+t.revision,stages[t.routeStatus]),
+    text('p','PlanShuttleRoute · 路网计算'),text('p','ReadShuttleRouteBoard · 有效性'),
+    text('p','ReadShuttleRoute · 路线核对')));
+  if (!evidence) {body.append(text('p','正在读取 MDN Agents…'));return;}
+  const e=evidence;
+  if(e.state!=='verified') {
+    body.append(text('p',({not_run:'此版本尚无回放',different_release:'评测与当前版本不一致',
+      mismatch:'任务与评测绑定不一致'})[e.state]||'评测服务暂不可用','warn'));
+  } else {
+    body.append(group('MDN Agents · '+e.version,text('div',e.passed+' / '+e.count+' 通过','stat'),
+      text('small',time(e.completed,true)+' · 历史回放'),
+      ...e.rows.map(row=>pair('v'+row.revision+' · '+stages[row.status],row.passed?'通过':'失败',row.passed?'ok':'warn')),
+      text('small','Run '+e.run)),
+      group('Evolve · '+e.rounds+' 轮',text('p',e.result==='completed_no_better_candidate'?
+        '未找到更优候选，保留基线。':e.result),text('small','Job '+e.job),
+        text('p','演练采用确定性回放，未调用外部模型，未发布变更。')));
+  }
+  body.append(button('刷新评测',readEvaluation));
 }
 function open(name) {
   tab=name;
   $('drawer').hidden=false;
   if (name!=='routes') cancelPick();
+  if(name==='evaluation') readEvaluation();
   render();
 }
 function cancelPick() {
@@ -313,6 +449,12 @@ function render() {
     document.body.classList.toggle('reviewing',blocked);
     window.dispatchEvent(new Event('commandvisibility'));
   }
+  $('evalTab').hidden=!t?.proposals||!!past;
+  const pending=t?.proposals?.filter(p=>p.state==='pending').length||0;
+  const badge=$('routeStatus');
+  badge.hidden=!t?.proposals||!!past;
+  badge.textContent=pending?'待审阅 '+pending:currentPlan()?'已批准 · 未下发':'路线预览';
+  badge.classList.toggle('pending',pending>0);
   const events=timeline(t);
   $('events').replaceChildren(...events.map(event=>{
     const btn=button(event.title,()=>{
@@ -362,19 +504,26 @@ function render() {
     return;
   }
   if (!t) {body.append(text('p','当前范围没有可见任务'));return;}
+  if(tab==='evaluation' && t.proposals) {evaluationPanel(body,t);return;}
   if(tab==='review') {
+    for(const item of t.proposals||[]) {
+      body.append(group('路线 '+item.id.slice(0,8), pair('当前状态',label[item.state]),
+        pair('提交时任务','v'+item.taskRevision),pair('距离 / 用时',(item.meters/1000).toFixed(1)+' km / '+Math.ceil(item.seconds/60)+' 分钟'),
+        text('small',time(item.plannedAt,true)+' · '+(item.reviewedAt?'已审阅 '+time(item.reviewedAt):'未审阅'))));
+    }
     for (const decision of t.decisions) {
       body.append(group(decision.name,text('p',time(decision.approvedAt,true)+' · 审批记录')));
       const m=decision.outcome?.actualMetrics;
       if(m) body.append(pair('预计用时',m.expectedMinutes+' 分钟'),pair('合成观测',m.actualMinutes+' 分钟'),
         text('div','差异 '+m.deltaMinutes+' 分钟','stat'),text('p',decision.outcome.lesson));
     }
-    if(!t.decisions.length) body.append(text('p','暂无决策记录'));
+    if(!t.decisions.length && !t.proposals?.length) body.append(text('p','暂无决策记录'));
     return;
   }
   const [from,to]=endpoints();
   if(tab==='routes') {
-    body.append(text('h3',picking?'选择路线':'驾驶路线'));
+    routePanel(t,body);
+    body.append(text('h3',picking?'选择路线':selectedPlan()?.state==='approved'?'已批准路线':selectedPlan()?'审阅路线':'驾驶路线'));
     if (from && to) body.append(button('按任务重算',()=>plan(from,to)));
     body.append(button('地图选点',()=>{const saved=baseline;clearPlan();baseline=saved;layers.route=true;picking=true;planText='请在地图上选择起点 A';render();}));
     if (route) {
@@ -389,7 +538,7 @@ function render() {
       if (diff) {
         const delta=n=>(n>0?'+':'')+n;
         const roads=list=>list.map(name=>name.split(' ')[0]).join('、');
-        body.append(group('路线变更 · 仅预览',
+        body.append(group(selectedPlan()?'路线变更 · 待审阅':'路线变更 · 仅预览',
           pair('原路线', (baseline.meters/1000).toFixed(1)+' km · '+Math.ceil(baseline.seconds/60)+' 分钟','old-line'),
           pair('新路线',(route.meters/1000).toFixed(1)+' km · '+Math.ceil(route.seconds/60)+' 分钟','new-line'),
           text('p',delta((diff.meters/1000).toFixed(1))+' km · '+delta((diff.seconds/60).toFixed(1))+' 分钟'),
@@ -398,9 +547,9 @@ function render() {
       } else if(custom) body.append(text('p',baseline?'与原路线重合':'自选路线 · 仅预览'));
       if (via) body.append(text('p','经停点已吸附到道路 · 二维图可拖动「经」重算'));
       body.append(text('div',(route.meters/1000).toFixed(1)+' km · '+Math.ceil(route.seconds/60)+' 分钟','stat'),
-        text('p','本地 OSRM · '+time(route.planned)),text('p','© OpenStreetMap contributors · 未计实时拥堵'));
+        text('p',(route.digest?'Foundry Function · OSRM · ':'本地 OSRM · ')+time(route.planned)),text('p','© OpenStreetMap contributors · 未计实时拥堵'));
       route.alternatives.forEach((r,i)=>body.append(button((i?'备选 '+i:'推荐')+' · '+Math.ceil(r.seconds/60)+' 分钟',()=>{
-        route={...route,...r,line:r.coordinates.map(([x,y])=>[y,x])};
+        route={...route,...r,requestId:crypto.randomUUID(),line:r.coordinates.map(([x,y])=>[y,x])};
         custom=true; editing=false;planText='';drawLine();fit();render();
       })));
       body.append(button('查看全线',fit,'primary'));
@@ -417,16 +566,17 @@ function render() {
   body.append(text('small',t.id+'  /  v'+t.revision),text('h3',t.title),pair('任务状态',status[t.dispatchState]||t.dispatchState,'ok'),
     pair('计划接驳',t.pickupAt?time(t.pickupAt,true):'未定'),pair('司机呼号',driver?.callsign),pair('车辆',vehicle?.callsign),
     pair('现场位置',t.driverId && visibleTak().some(p=>p.personId===t.driverId)?'有观测':'待核实'));
+  if(t.proposals) body.append(pair('地图路线',selectedPlan()?label[selectedPlan().state]:'规划预览'));
   if(from && to) body.append(group('接驳路线',
     button(station(t.originSiteId).name,()=>focus(from)),button(station(t.destinationSiteId).name,()=>focus(to)),
-    text('p',custom?'自选路线预览中，任务地点未改变':route?(route.meters/1000).toFixed(1)+' km · 约 '+Math.ceil(route.seconds/60)+' 分钟 · 未计拥堵':planText||'未规划')));
+    text('p',custom && !selectedPlan()?'自选路线预览中，任务地点未改变':route?(route.meters/1000).toFixed(1)+' km · 约 '+Math.ceil(route.seconds/60)+' 分钟 · 未计拥堵':planText||'未规划')));
   for (const item of t.requirements) body.append(group(item.question,
     text('p',item.owner+' · '+(item.status==='missing'?'缺少证据':item.status),'warn')));
   body.append(button('路线规划',()=>open('routes'),'primary'));
 }
 $('now').onclick=()=>selectTask(selected);
 async function sync() {
-  if (loading) return;
+  if (loading) {nextRefresh=true;return;}
   loading=true;syncAt=Date.now();
   const get = async path=>{
     const response=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(6500)});
@@ -448,7 +598,10 @@ async function sync() {
     }
     if(next && (next.id!==selected || !past) && routeKey!==JSON.stringify([next.id,next.revision,...endpoints()])) selectTask(next.id);
     else if(!next) {clearPlan();selected=past=routeKey=null;render();}
-    else if(changed) render();
+    else if(route?.proposal && !['approved','pending'].includes(selectedPlan()?.state)) {
+      selectTask(next.id);
+      flash('原方案已失效，已更新地图');
+    } else if(changed) render();
     $('tasks').value=selected||'';
     drawPins();
   } catch {
@@ -458,8 +611,9 @@ async function sync() {
     clearPlan();drawPins();render();
     $('health').classList.add('bad');
     $('health').textContent='Foundry · 已断开';
-  } finally { loading=false; }
+  } finally { loading=false;if(nextRefresh){nextRefresh=false;sync();} }
 }
+$('routeStatus').onclick=()=>open('routes');
 window.addEventListener('taskchange',sync);
 $('sync').onclick=sync;
 function tick() {
@@ -467,13 +621,23 @@ function tick() {
   if (document.hidden) return;
   if (snapshot && !past) {
     refreshSky();
+    let expired=false;
+    for(const row of task()?.proposals||[]) {
+      if(['pending','approved'].includes(row.state) && Date.parse(row.validUntil)<=Date.now()) {
+        row.state='expired';expired=true;
+      }
+    }
+    if(expired) {
+      if(route?.proposal && selectedPlan()?.state==='expired') selectTask(selected);
+      render();flash('路线有效期已到，请重新审阅');
+    }
     const prior=markersKey;
     drawPins();
     if (prior!==markersKey) render();
     if (baseline && Date.now()>=baseline.expires) {baseline=null;drawLine();render();}
     if (route && Date.now()>=routeExpires) plan(origin,target,false,custom,via);
   }
-  if (Date.now()-syncAt>=10000) sync();
+  if (Date.now()-syncAt>=(task()?.proposals?3500:10000)) sync();
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();sync();}});
 if (innerWidth<=930) close();

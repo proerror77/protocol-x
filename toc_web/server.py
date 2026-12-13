@@ -12,13 +12,15 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.opensky import OpenSky
+from .command import REVIEW
+from . import routes
 from app.route_planner import RouteInput, plan_route
 from app.travel_actions import HongKongPoint, NoRedirect
 
 ROOT = Path(__file__).resolve().parents[1]
 EVENT = 'hk-exercise'
 DRILL = os.environ.get('TOC_HANDOFF_DRILL') == '1'
-GATEWAY = 'http://127.0.0.1:18490' if DRILL else 'http://127.0.0.1:18480'
+GATEWAY = 'http://127.0.0.1:' + ('18493' if REVIEW else '18490' if DRILL else '18480')
 FIELDS = {
     'TransferLeg': 'title eventId driverId vehicleId passengers originSiteId destinationSiteId dispatchState pickupAt',
     'Site': 'name latitude longitude kind',
@@ -39,6 +41,11 @@ if DRILL:
     FIELDS['ChannelMessage'] = 'senderActor channel body sentAt'
 
 
+if REVIEW:
+    FIELDS['TransferLeg'] += ' approvedRouteId'
+    FIELDS['RouteImpact'] = routes.SUMMARY
+
+
 def read(url, token=None, payload=None):
     headers = {'Accept': 'application/json'}
     if token:
@@ -53,11 +60,13 @@ def read(url, token=None, payload=None):
 def query(kind, **filters):
     fields = FIELDS[kind].split()
     args = dict(type=kind, limit=50, select=fields, **filters)
+    if kind == 'RouteImpact':
+        args.update(orderBy=[dict(property='plannedAt',direction='desc')])
     if kind == 'ChannelMessage':
         args.update(limit=100, orderBy=[dict(property='sentAt', direction='desc')])
     data = read(GATEWAY + '/ontology/query', os.environ['EIGOS_DEV_TOKEN'],
                 {'ontology': 'TocOperations', 'query': args})
-    if data.get('cursor') and kind != 'ChannelMessage':
+    if data.get('cursor') and kind not in ('ChannelMessage','RouteImpact'):
         raise ValueError('Exercise capacity exceeded')
     return [dict(id=obj['ref']['id'], revision=obj['revision'],
                  **{key: obj['properties'][key] for key in fields if key in obj['properties']})
@@ -93,6 +102,12 @@ def snapshot():
             task.update(log=log.result(), receipts=receipts.result(), requirements=requirements.result(),
                         decisions=decisions.result())
     for task in tasks:
+        if REVIEW:
+            board = routes.evaluate(read,GATEWAY,'ReadShuttleRouteBoard')
+            if board['revision'] != task['revision']:
+                raise ValueError('Task changed during query')
+            task['proposals'] = board['proposals']
+            task['routeStatus'] = board['status']
         if DRILL:
             from .command import source_label
             for row in task['receipts']:
@@ -159,6 +174,19 @@ def create_app():
         register_radio(app, ROOT)
         register(app, query, read, GATEWAY)
 
+    if REVIEW:
+        routes.register_routes(app, query, read, GATEWAY)
+
+        @app.get('/api/route-evaluation')
+        def route_evaluation():
+            from .evaluation import evidence
+            try:
+                if read(GATEWAY+'/health')['ontologyRelease'] != os.environ['TOC_EXERCISE_RELEASE']:
+                    return {'state':'different_release'}
+                return evidence(read,ROOT)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                return {'state':'unavailable'}
+
     sky = OpenSky()
 
     @app.get('/api/opensky')
@@ -192,15 +220,24 @@ def create_app():
 
 
 class DeskRoute(RouteInput):
+    revision: int | None = None
     via: HongKongPoint | None = None
 
 
 def plan(body: DeskRoute):
-    return plan_route(body, via=body.via, streets=True)
+    if REVIEW and body.revision is not None:
+        try:
+            if read(GATEWAY+'/health')['ontologyRelease'] != os.environ['TOC_EXERCISE_RELEASE']:
+                raise ValueError('Release changed')
+            return routes.plan_transfer(read,GATEWAY,body.revision,body.via)
+        except (OSError, KeyError, TypeError, ValueError):
+            raise HTTPException(409,'任务版本或道路发生变化，请刷新后重新选点') from None
+    # Free map exploration has no task revision and cannot be submitted for review.
+    return plan_route(body,via=body.via,streets=True)
 
 
 if __name__ == '__main__':
     import uvicorn
     if not os.environ.get('EIGOS_DEV_TOKEN') or not os.environ.get('TOC_EXERCISE_RELEASE'):
         raise SystemExit('Set isolated Foundry token and pinned release')
-    uvicorn.run(create_app(), host='127.0.0.1', port=8457 if DRILL else 8456, access_log=False)
+    uvicorn.run(create_app(), host='127.0.0.1', port=8458 if REVIEW else 8457 if DRILL else 8456, access_log=False)

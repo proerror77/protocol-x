@@ -90,3 +90,14 @@ main:has(#street[aria-pressed=true]) .new-line:before{background:#367fff}
 
 #events button{min-width:92px}
 #content .old-line,#content .new-line{white-space:nowrap}
+#routeStatus{font-size:12px;color:var(--sea);background:none}
+#routeStatus.pending{color:var(--gold);border-color:#aa7939}
+#content article.route-review{margin:6px 0 14px;border-top:none;border-bottom:1px solid var(--edge);padding:0 0 12px}
+#content .route-review .approve{background:var(--sea);color:#09232a;font-weight:650}
+#content .route-review .inspect{width:100%;text-align:left;color:var(--gold)}
+@media(max-width:620px){#routeStatus{padding:5px}header:has(#routeStatus:not([hidden])) .flag{font-size:10px;padding:2px 4px}header:has(#routeStatus:not([hidden])) h1 svg{display:none}}
+#globe.warming{opacity:0;pointer-events:none}
+#mapLoading{position:absolute;z-index:2;left:50%;top:20px;transform:translateX(-50%);border-radius:5px;color:var(--ink);background:var(--panel);padding:6px 10px;white-space:nowrap;pointer-events:none}
+@media(max-width:930px){#mapLoading{top:72px}}
+#content small{overflow-wrap:anywhere}
+@media(min-width:931px) and (max-height:845px){nav button{padding:5px 9px}#controls{flex-direction:row}#globe .terrain-info{bottom:95px}}

@@ -87,3 +87,28 @@ LIVEKIT_KEYS="$TOC_LK_KEY: $TOC_LK_SECRET" docker run --name toc-command-lk --rm
   -e LIVEKIT_KEYS -v "$PWD/deploy/ptt/livekit-toc-loopback.yaml:/etc/livekit.yaml:ro" \
   livekit/livekit-server:v1.13.0 --config /etc/livekit.yaml
 ```
+
+## Foundry 任务路线与 AIP 评测
+
+本机入口 http://127.0.0.1:8458/ 对应独立的合成演练。使用配套 #40 的路线审阅环境与 18493 网关。先设置前文地图、演练和可选语音配置，再注入本次安装的 EIGOS_DEV_TOKEN 与 TOC_EXERCISE_RELEASE。在同一配置下运行以下命令。
+
+```sh
+export TOC_HANDOFF_DRILL=1 TOC_ROUTE_REVIEW=1
+python -m toc_web.server
+```
+
+- 任务路线以 TransferLeg 引用和版本请求 PlanShuttleRoute。客户端只能建议途经点，任务起终点由服务端读取。自由选取的其他起终点走本机预览，不能提交审阅。
+- 选择「路线」后提交，另一窗口打开「待审阅」并查看已保存的线形、途经道路、里程与用时，再决定批准或驳回。重复提交同一个请求只读回已保存记录。指挥席约四秒轮询，倒计时每秒检查。换人或有效期结束后需要重新审阅。时间轴保留历史。批准仅代表演练决策，未下发到手机。
+- 「评测」按当前 Foundry 安装版本读取 MDN Agents 的历史回放。页面校验任务、数据集、Agent 版本和 Evolve 关联。切换安装、缺少运行记录或评测服务离线时显示缺口。
+
+### 本机评测
+
+在单独的空目录中运行 MDN-Agents 0.3.0 的隔离 API，提供该版本的 config 目录。使用只含回环绑定、独立临时管理员令牌和内存存储设置的环境。不要给评测服务传递外部模型、正式数据库或其他客户凭证。评测入口固定为 127.0.0.1:18798。本地测试使用 MDN_AGENTS_ALLOW_IN_MEMORY_STORE=1 和 MDN_AGENTS_INSECURE_DEV_AUTH=true。临时站点重启后须重新生成评测数据。
+
+在 8458 的 Web 服务环境中设置 TOC_REPLAY_READER 为隔离站点的 API 令牌，服务仅读取匹配的运行结果。不要使用正式站点的密码或密钥。评测脚本使用隔离站点的 MDN_AGENTS_DEV_ADMIN_TOKEN。在 Web 工程根目录运行以下命令，测试会写入演练方案、临时申请及撤回交接，并创建评测用 Agent、数据集、运行及 Evolve 记录。
+
+```sh
+python scripts/check_route_review.py --evaluate
+```
+
+测试从无有效批准路线、无待审方案、已接单的演练任务起步。省略 --evaluate 可只测试 Foundry 审阅。回放输入是本次 ReadShuttleRouteBoard 的五个实测状态。脚本对照预先定义的期望状态运行 trajectory_replay，并以满分为通过条件。Evolve 使用 deterministic 合成器，仅执行一轮。未启动模型推理、常驻推理 Worker 或自动发布。该测试度量状态判断，无法证明大模型路线推荐质量、实际路况或现场任务结果。

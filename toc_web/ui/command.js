@@ -141,7 +141,7 @@ if(!desk) {
 } else {
   await import('./desk.js');
 }
-if(location.port==='8457') {
+if(['8457','8458'].includes(location.port)) {
   setInterval(refresh,1800);
   refresh();
 }
