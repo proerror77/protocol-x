@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.opensky import OpenSky
-from .command import REVIEW
+from .command import REVIEW, MACHINERY
 from . import routes
 from app.route_planner import RouteInput, plan_route
 from app.travel_actions import HongKongPoint, NoRedirect
@@ -20,7 +20,7 @@ from app.travel_actions import HongKongPoint, NoRedirect
 ROOT = Path(__file__).resolve().parents[1]
 EVENT = 'hk-exercise'
 DRILL = os.environ.get('TOC_HANDOFF_DRILL') == '1'
-GATEWAY = 'http://127.0.0.1:' + ('18493' if REVIEW else '18490' if DRILL else '18480')
+GATEWAY = 'http://127.0.0.1:' + ('18494' if MACHINERY else '18493' if REVIEW else '18490' if DRILL else '18480')
 FIELDS = {
     'TransferLeg': 'title eventId driverId vehicleId passengers originSiteId destinationSiteId dispatchState pickupAt',
     'Site': 'name latitude longitude kind',
@@ -108,6 +108,9 @@ def snapshot():
                 raise ValueError('Task changed during query')
             task['proposals'] = board['proposals']
             task['routeStatus'] = board['status']
+            if MACHINERY:
+                from .machinery import candidates, eligible, SUBJECT
+                task['candidates']=eligible(candidates(read,GATEWAY,SUBJECT))
         if DRILL:
             from .command import source_label
             for row in task['receipts']:
@@ -173,6 +176,10 @@ def create_app():
         from .command import register
         register_radio(app, ROOT)
         register(app, query, read, GATEWAY)
+
+    if MACHINERY:
+        from .machinery import register
+        register(app,query,read,GATEWAY)
 
     if REVIEW:
         routes.register_routes(app, query, read, GATEWAY)

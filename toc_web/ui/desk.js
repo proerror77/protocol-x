@@ -1,4 +1,5 @@
 import {openTerrain,streetMap,streetCredit} from '/maps/terrain.js';
+import {processPanel} from './process.js';
 import {locations,timeline,routeChange} from './state.js';
 
 const $ = id=>document.getElementById(id);
@@ -58,7 +59,7 @@ function resetSky() {
   sky={status:'idle',aircraft:[]};
 }
 const status={assigned:'待接单',acknowledged:'已接单',declined:'已拒绝',completed:'已完成',cancelled:'已取消'};
-const names={evaluation:'AIP 评测',task:'接驳任务',routes:'路线规划',layers:'地图图层',tak:'现场协作',review:'决策复盘'};
+const names={process:'流程监控',evaluation:'AIP 评测',task:'接驳任务',routes:'路线规划',layers:'地图图层',tak:'现场协作',review:'决策复盘'};
 const sourceLabels={disabled:'未启用',unconfigured:'未配置',unavailable:'连接中断',configured:'已配置'};
 let custom=false;
 let snapshot=null, tak={state:'disabled',entities:[]}, selected, tab='task', past=null;
@@ -314,7 +315,7 @@ async function loadProposal(item,autoFit=true) {
     layers.route=true;
     routeExpires=Date.parse(item.validUntil);
     route={...best,line:best.coordinates.map(([lon,lat])=>[lat,lon]),planned:item.plannedAt,
-      digest:data.digest,expires:routeExpires,proposal:item.id,alternatives:[]};
+      candidates:data.candidates,digest:data.digest,expires:routeExpires,proposal:item.id,alternatives:[]};
     custom=item.state!=='approved';
     if(!custom) baseline=route;
     planText='';
@@ -347,7 +348,9 @@ function routePanel(t,body) {
         reviewAction('/'+selected.id,{revision:selected.revision,decision});
     };
     panel.append(text('p','正在审阅 '+selected.id.slice(0,8)+' · '+time(selected.validUntil)+' 失效','warn'),
-      action('批准路线',()=>decide('approve'),'approve'),action('驳回',()=>decide('reject')));
+      ...(!route.candidates||route.candidates.includes('ApproveShuttleRoute')?[action('批准路线',()=>decide('approve'),'approve')]:[]),
+      ...(!route.candidates||route.candidates.includes('RejectShuttleRoute')?[action('驳回',()=>decide('reject'))]:[]));
+    if(!route.candidates?.length && t.candidates) panel.append(text('p','流程暂不允许审阅','warn'));
   } else if(route?.digest && !selected && !pending.some(p=>p.routeDigest===route.digest)) {
     if(JSON.stringify([origin,target])===JSON.stringify(endpoints())) {
       const viaPoint=route.requestedVia;
@@ -407,11 +410,31 @@ function evaluationPanel(body,t) {
   }
   body.append(button('刷新评测',readEvaluation));
 }
+let processData,processRequest,lastProcess=0;
+async function refreshProcess() {
+  const t=task();
+  if(processRequest || !t?.candidates || past || tab!=='process' || $('drawer').hidden) return;
+  const active=processRequest=new AbortController();
+  try {
+    const response=await fetch('/api/machinery',{cache:'no-store',signal:AbortSignal.any([active.signal,AbortSignal.timeout(6000)])});
+    if(!response.ok) throw Error();
+    const data=await response.json();
+    if(data.revision!==task()?.revision || data.release!==snapshot?.release) {
+      processData=null;sync();return;
+    }
+    processData=data;
+  } catch {processData={failed:true};}
+  finally {
+    processRequest=null;lastProcess=Date.now();
+    if(tab==='process'&&!past) render();
+  }
+}
 function open(name) {
   tab=name;
   $('drawer').hidden=false;
   if (name!=='routes') cancelPick();
   if(name==='evaluation') readEvaluation();
+  if(name==='process') refreshProcess();
   render();
 }
 function cancelPick() {
@@ -449,6 +472,7 @@ function render() {
     document.body.classList.toggle('reviewing',blocked);
     window.dispatchEvent(new Event('commandvisibility'));
   }
+  $('processTab').hidden=!t?.candidates||!!past;
   $('evalTab').hidden=!t?.proposals||!!past;
   const pending=t?.proposals?.filter(p=>p.state==='pending').length||0;
   const badge=$('routeStatus');
@@ -504,6 +528,11 @@ function render() {
     return;
   }
   if (!t) {body.append(text('p','当前范围没有可见任务'));return;}
+  if(tab==='process' && t.candidates) {
+    const visible=processData?.failed||processData?.revision===t.revision?processData:null;
+    processPanel(body,visible,{time,text,pair,button,group,open,refreshProcess});
+    return;
+  }
   if(tab==='evaluation' && t.proposals) {evaluationPanel(body,t);return;}
   if(tab==='review') {
     for(const item of t.proposals||[]) {
@@ -566,6 +595,7 @@ function render() {
   body.append(text('small',t.id+'  /  v'+t.revision),text('h3',t.title),pair('任务状态',status[t.dispatchState]||t.dispatchState,'ok'),
     pair('计划接驳',t.pickupAt?time(t.pickupAt,true):'未定'),pair('司机呼号',driver?.callsign),pair('车辆',vehicle?.callsign),
     pair('现场位置',t.driverId && visibleTak().some(p=>p.personId===t.driverId)?'有观测':'待核实'));
+  if(t.candidates) body.append(button(t.pendingDriverId?'交接待确认 · 查看流程':'查看流程与等待时间',()=>open('process'),'process-link'));
   if(t.proposals) body.append(pair('地图路线',selectedPlan()?label[selectedPlan().state]:'规划预览'));
   if(from && to) body.append(group('接驳路线',
     button(station(t.originSiteId).name,()=>focus(from)),button(station(t.destinationSiteId).name,()=>focus(to)),
@@ -606,6 +636,7 @@ async function sync() {
     drawPins();
   } catch {
     resetSky();
+    processData=null;processRequest?.abort();
     snapshot=selected=past=routeKey=null;
     tak={state:'unavailable',entities:[]};
     clearPlan();drawPins();render();
@@ -620,6 +651,7 @@ function tick() {
   $('clock').textContent=time(Date.now())+' HKT';
   if (document.hidden) return;
   if (snapshot && !past) {
+    if(Date.now()-lastProcess>=4000) refreshProcess();
     refreshSky();
     let expired=false;
     for(const row of task()?.proposals||[]) {

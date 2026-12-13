@@ -56,12 +56,13 @@ function draw() {
     btn.onclick=()=>{if(!prompt||confirm(prompt)) submit(action,target,'',t.revision);};
     $('handoff').append(btn);
   };
-  if(desk && next) button('撤回交接请求','withdraw',next);
-  if(desk && current && !next && peer!==old)
+  const allowed=name=>!t.candidates || t.candidates.includes(name);
+  if(desk && next && allowed('WithdrawHandoff')) button('撤回交接请求','withdraw',next);
+  if(desk && current && !next && peer!==old && allowed('RequestHandoff'))
     button('请求 '+call(peer)+' 接替','request',peer,'确认已沟通接替安排？原司机确认停止前仍由其负责。');
-  if(!desk && actor===old && next)
+  if(!desk && actor===old && next && allowed('ReleaseToDriver'))
     button('已停止执行，交给 '+call(next),'release',next,'确认现场已经停止原任务？');
-  if(!desk && actor===old && t.dispatchState==='assigned')
+  if(!desk && actor===old && t.dispatchState==='assigned' && allowed('AcceptTransfer'))
     button(received?'确认接单':'确认收到任务',received?'accept':'receive');
   $('handoffNote').textContent=next?call(old)+' → '+call(next)+' · 交接未完成':
     desk && peer!==old?'请先核实人员和车辆可用性。':t.title;
@@ -133,6 +134,12 @@ $('team').onclick=$('collapse').onclick=()=>{
   $('command').hidden=!$('command').hidden;
   voice.change(peer);
 };
+window.addEventListener('showoperators',()=>{
+  if(!live || !desk) return;
+  $('command').hidden=false;
+  const candidate=live.task.pendingDriverId||Object.keys(live.people).find(id=>id!==live.task.driverId);
+  if(candidate) select(candidate);
+});
 window.addEventListener('commandvisibility',()=>{voice.change(peer);refresh();});
 if(!desk) {
   document.body.classList.add('operator');

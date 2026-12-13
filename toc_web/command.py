@@ -15,6 +15,7 @@ EVENT = 'hk-exercise'
 DRIVERS = ('driver-01', 'driver-02', 'driver-03')
 DESK = 'desk'
 REVIEW = os.environ.get('TOC_ROUTE_REVIEW') == '1' and os.environ.get('TOC_HANDOFF_DRILL') == '1'
+MACHINERY = REVIEW and os.getenv('TOC_MACHINERY')=='1'
 ORIGIN = 'http://127.0.0.1:8458' if REVIEW else 'http://127.0.0.1:8457'
 lock = Lock()
 
@@ -118,6 +119,9 @@ def register(app, query, read, gateway):
             if actor != DESK:
                 filters['channel'] = 'desk-'+actor
             messages = query('ChannelMessage', where=filters)
+            if MACHINERY:
+                from .machinery import candidates, eligible, SUBJECT
+                task['candidates']=eligible(candidates(read,gateway,SUBJECT))
             return dict(task=task, people=people, received=received,
                         messages=sorted(messages, key=lambda m:m['sentAt']))
         except (OSError, ValueError, KeyError, TypeError):
@@ -130,6 +134,9 @@ def register(app, query, read, gateway):
         with lock:
             try:
                 action, body = action_for(actor, intent, *state(actor))
+                if MACHINERY and intent.action not in ('message','receive'):
+                    from .machinery import require_action, SUBJECT
+                    require_action(read,gateway,SUBJECT,action,body)
                 key = digest([actor, str(intent.nonce)])
                 read(gateway+'/ontology/actions', os.environ['EIGOS_DEV_TOKEN'],
                      dict(ontology='TocOperations', action=action, input=body, requestId=key))

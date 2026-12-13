@@ -11,7 +11,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.travel_actions import HongKongPoint
-from .command import EVENT, TASK, ORIGIN, lock, ref, require
+from .command import MACHINERY, EVENT, TASK, ORIGIN, lock, ref, require
 
 SUMMARY = 'transferId routeDigest taskRevision provider meters seconds plannedAt validUntil reviewState reviewedAt'
 
@@ -98,7 +98,11 @@ def register_routes(app, query, read, gateway):
             task = current(request)
             result = evaluate(read,gateway,'ReadShuttleRoute',impact=ref('RouteImpact',key))
             require(result['revision']==task['revision'] and 'route' in result)
-            return dict(route=result['route'],digest=result['summary']['routeDigest'],revision=result['revision'])
+            data=dict(route=result['route'],digest=result['summary']['routeDigest'],revision=result['revision'])
+            if MACHINERY:
+                from .machinery import candidates, eligible
+                data['candidates']=eligible(candidates(read,gateway,ref('RouteImpact',key)))
+            return data
         except (ValueError, KeyError, OSError, TypeError):
             raise HTTPException(409,'无法核实路线') from None
 
@@ -113,6 +117,9 @@ def register_routes(app, query, read, gateway):
                 name = 'ApproveShuttleRoute' if body.decision=='approve' else 'RejectShuttleRoute'
                 data = dict(transfer=ref('TransferLeg',TASK),impact=ref('RouteImpact',key),
                             taskRevision=task['revision'],expectedRevision=body.revision,reviewedAt=now.isoformat())
+                if MACHINERY:
+                    from .machinery import require_action
+                    require_action(read,gateway,data['impact'],name,data)
                 invoke(name,data,name+'-'+key)
                 return lookup(key)
             except (ValueError, KeyError, OSError, TypeError):

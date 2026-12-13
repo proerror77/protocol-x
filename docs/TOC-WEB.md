@@ -112,3 +112,18 @@ python scripts/check_route_review.py --evaluate
 ```
 
 测试从无有效批准路线、无待审方案、已接单的演练任务起步。省略 --evaluate 可只测试 Foundry 审阅。回放输入是本次 ReadShuttleRouteBoard 的五个实测状态。脚本对照预先定义的期望状态运行 trajectory_replay，并以满分为通过条件。Evolve 使用 deterministic 合成器，仅执行一轮。未启动模型推理、常驻推理 Worker 或自动发布。该测试度量状态判断，无法证明大模型路线推荐质量、实际路况或现场任务结果。
+
+## 流程监控
+
+在 8458 模式使用配套 #40 的 Machinery 专用合成安装。按后端 docs/TOC-FOUNDRY-ACCEPTANCE.md 启动独占的 18494 网关和扫描 Worker。Web 服务使用同一 TOC_MACHINERY=1、TOC_MACH_SESSION、TOC_MACH_STATUS、TOC_EXERCISE_RELEASE 与网关令牌。TOC_REPLAY_READER 仅绑定隔离 Agents 站点。不要把管理员凭据放到浏览器或 URL 中。
+
+选择地图左侧「流程」或任务页「查看流程与等待时间」。页面读取接驳、交接及最近路线的已提交轨迹，时间窗为七天。已批准但失效的方案保留原审阅状态并注明失效。面板显示原生流程目录、候选操作、规则、站内通知、扫描状态以及原会话的任务变更回执。只有匹配发布版本、会话及任务订阅且不超过 15 秒的 Worker 心跳才显示扫描中。数据库游标推进不代表 Agent 已收到事件。
+
+Web 通过 machinery_next_actions 获取任务与路线候选，服务端按原始对象和必填参数校验后才提交 Action。流程页通过 machinery_replan_changes 重读依赖对象候选，并使用 machinery_analysis、process_status、machinery_processes 和 machinery_rule_bindings 核对。候选可能需要额外授权或输入，未开放的完成和取消操作只展示。不能直接把收到消息视作现场停止或接单。
+
+按顺序运行以下验证。第一项为合成数据生成评测，第二项使用二维降级模式、独立浏览器角色和合成音频测试交接、话权和会话回执。最后按后端文档验证原会话事件。两项均会改变演练任务版本，不能对生产数据运行。
+
+```sh
+python scripts/check_route_review.py --evaluate
+python scripts/check_command.py --machinery
+```
