@@ -7,28 +7,64 @@
 <link rel="stylesheet" href="/maps/terrain.css">
 <link rel="stylesheet" href="/ui/desk.css">
 <script defer src="/lib/leaflet.js"></script>
-<script type="module" src="/ui/desk.js"></script>
+<script type="module" src="/ui/command.js"></script>
+<link rel="stylesheet" href="/ui/command.css">
+<link rel="stylesheet" href="/ui/scenario.css">
+<link rel="stylesheet" href="/ui/maps.css">
+<link rel="stylesheet" href="/ui/layers.css">
+<link rel="stylesheet" href="/ui/governance.css">
 </head>
 <body>
 <header>
   <h1><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="18" cy="18" r="13"/><path d="M18 0v9M18 27v9M0 18h9M27 18h9"/><path d="M11 24l7-16 7 16-7-4z" fill="currentColor"/></svg>TOC</h1>
   <strong>香港接驳</strong><span class="flag">隔离演练</span>
+  <button id="team" hidden>人员通信</button>
+  <button id="routeStatus" hidden>路线审阅</button>
+  <button id="layerBadge" hidden aria-label="管理地图叠加图层" aria-expanded="false">地图图层</button>
   <div class="status"><span id="health" role="status">同步中</span><time id="clock"></time></div>
   <button id="sync" title="刷新数据" aria-label="刷新数据">↻</button>
 </header>
 <main>
+  <section id="command" hidden aria-label="人员与通信">
+    <div class="bar"><b id="connection">演练频道</b><button id="collapse" aria-label="收起人员">×</button></div>
+    <small id="version"></small><strong id="handoffState"></strong>
+    <div id="roster"></div>
+    <div id="positionTools" hidden>
+      <button id="locatePeer" title="在地图上定位所选人员">定位人员</button>
+      <button id="replayCot" title="生成有时效的合成 CoT 观测">载入演练点</button>
+    </div>
+    <small id="cotState" role="status" hidden></small>
+    <div class="bar"><b id="contact"></b><a id="fieldLink" target="_blank" rel="noopener" hidden>打开现场端 ↗</a></div>
+    <p id="handoffNote"></p><div id="handoff"></div>
+    <form id="fieldReport" hidden>
+      <b id="reportTitle"></b>
+      <label>实际行驶分钟 <input name="minutes" type="number" min="1" max="720" required></label>
+      <button>提交合成反馈</button>
+    </form>
+    <div id="thread" aria-live="polite"></div>
+    <form id="chat"><input id="compose" maxlength="600" autocomplete="off" placeholder="发送演练消息" aria-label="演练消息" required><button>发送</button></form>
+    <div id="feedback" role="status"></div>
+    <div class="bar"><button id="listen">接听</button><button id="talk" disabled>按住对讲</button></div>
+    <small id="audioState">本机演练 · 语音未连接</small>
+  </section>
+  <section id="layerDock" aria-label="地图图层管理" hidden></section>
   <section id="flat" aria-label="二维地图"></section>
   <section id="globe" class="terrain-host" aria-label="三维地图" hidden></section>
+  <small id="mapLoading" hidden>正在加载三维地形 · 当前显示二维</small>
   <div id="controls">
+    <button id="street" aria-pressed="true" title="切换街道与卫星底图">街道</button>
     <button id="dim" aria-label="切换地图维度">3D</button>
     <button id="fit">全线</button>
     <button id="zoomIn" aria-label="放大地图">＋</button><button id="zoomOut" aria-label="缩小地图">−</button>
   </div>
   <nav aria-label="指挥视图">
     <button data-tab="task"><svg viewBox="0 0 24 24"><path d="M8 4H4v17h16V4h-4M8 2h8v5H8zM8 13l3 3 5-6"/></svg>任务</button>
+    <button id="scenarioTab" data-tab="scenario" hidden><svg viewBox="0 0 24 24"><path d="M12 21v-5L5 9V3m-3 3 3-3 3 3m4 10 7-7V3m-3 3 3-3 3 3"/></svg>研判</button>
+    <button id="processTab" data-tab="process" hidden><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="5" rx="1"/><rect x="14" y="16" width="7" height="5" rx="1"/><path d="M6 8v7q0 3 3 3h5M10 5h5q3 0 3 3v8"/></svg>流程</button>
     <button data-tab="routes"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="3"/><circle cx="19" cy="19" r="3"/><path d="M8 5h9a3.5 3.5 0 010 7H7a3.5 3.5 0 000 7h9"/></svg>路线</button>
     <button data-tab="layers"><svg viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>图层</button>
     <button data-tab="tak"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7 7a7 7 0 000 10M17 7a7 7 0 010 10M4 4a11 11 0 000 16M20 4a11 11 0 010 16"/></svg>现场</button>
+    <button id="evalTab" data-tab="evaluation" hidden><svg viewBox="0 0 24 24"><path d="M5 19h14M8 15V9m4 6V4m4 11v-4"/></svg>评测</button>
     <button data-tab="review"><svg viewBox="0 0 24 24"><path d="M3 4v16h18M7 15l4-5 4 2 6-8"/></svg>复盘</button>
   </nav>
   <aside id="drawer">

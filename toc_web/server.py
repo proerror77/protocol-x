@@ -12,12 +12,18 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.opensky import OpenSky
+from .command import REVIEW, MACHINERY
+from . import routes, decisions
 from app.route_planner import RouteInput, plan_route
-from app.travel_actions import NoRedirect
+from app.travel_actions import HongKongPoint, NoRedirect
 
 ROOT = Path(__file__).resolve().parents[1]
 EVENT = 'hk-exercise'
-GATEWAY = 'http://127.0.0.1:18480'
+DRILL = os.environ.get('TOC_HANDOFF_DRILL') == '1'
+GOVERNED = os.getenv('TOC_LAYER_PIPELINE')=='1'
+if GOVERNED and not MACHINERY:
+    raise RuntimeError('Layer pipeline requires the Machinery release')
+GATEWAY = 'http://127.0.0.1:' + ('18495' if GOVERNED else '18494' if MACHINERY else '18493' if REVIEW else '18490' if DRILL else '18480')
 FIELDS = {
     'TransferLeg': 'title eventId driverId vehicleId passengers originSiteId destinationSiteId dispatchState pickupAt',
     'Site': 'name latitude longitude kind',
@@ -31,6 +37,23 @@ FIELDS = {
 }
 
 
+if DRILL:
+    FIELDS['TransferLeg'] += ' pendingDriverId'
+    FIELDS['FieldReceipt'] += ' endpointId'
+    FIELDS['OperatorEndpoint'] = 'membershipId suspended client'
+    FIELDS['ChannelMessage'] = 'senderActor channel body sentAt'
+
+
+if REVIEW:
+    FIELDS['TransferLeg'] += ' approvedRouteId'
+    FIELDS['RouteImpact'] = routes.SUMMARY
+
+
+if MACHINERY and decisions.ENABLED:
+    FIELDS['TransferDecision'] += ' judgment scenarioId verifyBy'
+    FIELDS['TransferOutcome'] = 'decisionId actualMinutes observedAt'
+
+
 def read(url, token=None, payload=None):
     headers = {'Accept': 'application/json'}
     if token:
@@ -38,16 +61,29 @@ def read(url, token=None, payload=None):
     if payload:
         headers['Content-Type'] = 'application/json'
     req = Request(url, headers=headers, data=json.dumps(payload).encode() if payload else None)
-    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=4) as response:
+    # A local action can wait on a concurrent index transaction. Never retry writes here.
+    timeout = 15 if GOVERNED and url == GATEWAY + '/ontology/actions' else 4
+    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=timeout) as response:
         return json.loads(response.read(4_000_000))
+
+
+if GOVERNED:
+    from .layer_feed import LayerFeed
+    feed=LayerFeed(read,GATEWAY)
 
 
 def query(kind, **filters):
     fields = FIELDS[kind].split()
     args = dict(type=kind, limit=50, select=fields, **filters)
+    if kind == 'RouteImpact':
+        args.update(orderBy=[dict(property='plannedAt',direction='desc')])
+    if kind == 'TakObservation':
+        args.update(limit=100, orderBy=[dict(property='observedAt',direction='desc')])
+    if kind == 'ChannelMessage':
+        args.update(limit=100, orderBy=[dict(property='sentAt', direction='desc')])
     data = read(GATEWAY + '/ontology/query', os.environ['EIGOS_DEV_TOKEN'],
                 {'ontology': 'TocOperations', 'query': args})
-    if data.get('cursor'):
+    if data.get('cursor') and kind not in ('ChannelMessage','RouteImpact','TakObservation'):
         raise ValueError('Exercise capacity exceeded')
     return [dict(id=obj['ref']['id'], revision=obj['revision'],
                  **{key: obj['properties'][key] for key in fields if key in obj['properties']})
@@ -72,30 +108,52 @@ def snapshot():
                 vehicles[item['id']] = item
     with ThreadPoolExecutor(max_workers=4) as pool:
         members = pool.submit(query, 'EventMembership', where={'eventId': EVENT})
-        positions = pool.submit(query, 'TakObservation', where={'eventId': EVENT})
+        positions = pool.submit(feed.published) if GOVERNED else pool.submit(query, 'TakObservation', where={'eventId': EVENT})
         for task in tasks:
             key = task['id']
             log = pool.submit(query, 'TransferLegDispatchStateLog', where={'processId': key})
             receipts = pool.submit(query, 'FieldReceipt', where={'transferId': key})
             requirements = pool.submit(query, 'InformationRequirement', where={'transferId': key})
-            decisions = pool.submit(query, 'TransferDecision',
+            decision_rows = pool.submit(query, 'TransferDecision',
                                     **{'from': {'object': {'type':'TransferLeg','id':key},'link':'decisions'}})
             task.update(log=log.result(), receipts=receipts.result(), requirements=requirements.result(),
-                        decisions=decisions.result())
+                        decisions=decision_rows.result())
     for task in tasks:
+        if REVIEW:
+            board = routes.evaluate(read,GATEWAY,'ReadShuttleRouteBoard')
+            if board['revision'] != task['revision']:
+                raise ValueError('Task changed during query')
+            task['proposals'] = board['proposals']
+            task['routeStatus'] = board['status']
+            if MACHINERY:
+                from .machinery import candidates, eligible, SUBJECT
+                task['candidates']=eligible(candidates(read,GATEWAY,SUBJECT))
+        if DRILL:
+            from .command import source_label
+            for row in task['receipts']:
+                row['client'] = source_label(row)
+                row.pop('endpointId', None)
+        if MACHINERY and decisions.ENABLED:
+            task['decisionDesk']=True
+            for record in task['decisions']:
+                if record['state']=='ready_for_review':
+                    points=query('TransferOutcome',where={'decisionId':record['id']})
+                    if len(points)==1:
+                        record['observation']=points[0]
         for decision in task['decisions']:
             outcome = decision.get('outcome')
             if outcome:
                 metrics = outcome.get('actualMetrics') or {}
                 decision['outcome'] = {
-                    'lesson': outcome.get('lesson'), 'reviewedAt': outcome.get('reviewedAt'),
+                    'assessment': outcome.get('assessment'), 'lesson': outcome.get('lesson'), 'reviewedAt': outcome.get('reviewedAt'),
                     'actualMetrics': {key: metrics[key] for key in ('expectedMinutes', 'actualMinutes', 'deltaMinutes')
                                       if key in metrics} or None,
                 }
     if read(GATEWAY + '/health')['ontologyRelease'] != release:
         raise ValueError('Release changed')
-    return dict(release=release, event=EVENT, tasks=tasks, sites=list(sites.values()), vehicles=list(vehicles.values()),
-                members=members.result(), observations=positions.result(), captured=datetime.now(timezone.utc).isoformat())
+    layers=positions.result() if GOVERNED else None
+    return dict(release=release, event=EVENT, layers=layers, tasks=tasks, sites=list(sites.values()), vehicles=list(vehicles.values()),
+                members=members.result(), observations=layers['tak'].get('observations',[]) if GOVERNED else positions.result(), captured=datetime.now(timezone.utc).isoformat())
 
 
 def tak_feed():
@@ -115,7 +173,9 @@ def tak_feed():
 
 
 def create_app():
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    if DRILL:
+        from .radio import radio_lifespan, register_radio
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=radio_lifespan if DRILL else None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'])
 
     @app.middleware('http')
@@ -137,13 +197,71 @@ def create_app():
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             raise HTTPException(503, 'Foundry 数据不可用，请检查隔离环境') from None
 
+    if DRILL:
+        from .command import register
+        register_radio(app, ROOT)
+        register(app, query, read, GATEWAY)
+
+    if MACHINERY:
+        from .machinery import register
+        register(app,query,read,GATEWAY)
+
+    if REVIEW:
+        routes.register_routes(app, query, read, GATEWAY)
+
+        @app.get('/api/route-evaluation')
+        def route_evaluation():
+            from .evaluation import evidence
+            try:
+                if read(GATEWAY+'/health')['ontologyRelease'] != os.environ['TOC_EXERCISE_RELEASE']:
+                    return {'state':'different_release'}
+                return evidence(read,ROOT)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                return {'state':'unavailable'}
+
+    from . import weather
+    from .nowcast import Nowcast
+    if GOVERNED:
+        app.get('/api/layer-evidence')(feed.evidence)
+        app.get('/api/nowcast')(lambda:feed.view('nowcast'))
+        app.get('/api/weather')(lambda:feed.view('weather'))
+    else:
+        app.get('/api/nowcast')(Nowcast().read)
+        weather.register(app)
     sky = OpenSky()
 
     @app.get('/api/opensky')
     def aircraft():
+        if GOVERNED:
+            return feed.view("sky")
+        if MACHINERY and os.environ.get('TOC_DEMO_AIR')=='1' and not sky.event:
+            # Explicit fixtures, never a substitution when a real provider fails.
+            now=int(datetime.now(timezone.utc).timestamp())
+            points=[(22.389,113.956,4200,50),(22.257,114.061,2600,104),
+                    (22.367,114.155,3200,265),(22.285,113.916,850,315)]
+            return dict(status='synthetic',snapshot=now,retry_in=180,aircraft=[
+                dict(uid=f'training-{i}',callsign=f'演练 {i:02d}',synthetic=True,latitude=lat,longitude=lon,
+                     heading=direction,geometric_altitude=meters,ground=False,observed=now,expires=now+210)
+                for i,(lat,lon,meters,direction) in enumerate(points,1)])
         return sky.read(EVENT)
 
-    app.get('/api/tak')(tak_feed)
+    @app.get('/api/map-config')
+    def map_config():
+        # Browser-restricted Embed key only. Never expose the server-side Google Routes key.
+        return dict(googleBrowserKey=os.getenv('TOC_GOOGLE_EMBED_KEY') or None, cotExercise=MACHINERY, governed=GOVERNED)
+
+    if MACHINERY:
+        from . import cot_drill
+        cot_drill.register(app,query,read,GATEWAY)
+
+    @app.get('/api/tak')
+    def tak():
+        if GOVERNED:
+            frame=feed.view('tak')
+            return dict(state='exercise',entities=[],layerStatus=frame['layerStatus'],runId=frame.get('runId'))
+        live=tak_feed()
+        return cot_drill.feed() if MACHINERY and live['state']=='disabled' else live
+
     app.post('/api/route')(plan)
 
     @app.get('/')
@@ -169,12 +287,25 @@ def create_app():
     return app
 
 
-def plan(body: RouteInput):
-    return plan_route(body)
+class DeskRoute(RouteInput):
+    revision: int | None = None
+    via: HongKongPoint | None = None
+
+
+def plan(body: DeskRoute):
+    if REVIEW and body.revision is not None:
+        try:
+            if read(GATEWAY+'/health')['ontologyRelease'] != os.environ['TOC_EXERCISE_RELEASE']:
+                raise ValueError('Release changed')
+            return routes.plan_transfer(read,GATEWAY,body.revision,body.via)
+        except (OSError, KeyError, TypeError, ValueError):
+            raise HTTPException(409,'任务版本或道路发生变化，请刷新后重新选点') from None
+    # Free map exploration has no task revision and cannot be submitted for review.
+    return plan_route(body,via=body.via,streets=True)
 
 
 if __name__ == '__main__':
     import uvicorn
     if not os.environ.get('EIGOS_DEV_TOKEN') or not os.environ.get('TOC_EXERCISE_RELEASE'):
         raise SystemExit('Set isolated Foundry token and pinned release')
-    uvicorn.run(create_app(), host='127.0.0.1', port=8456, access_log=False)
+    uvicorn.run(create_app(), host='127.0.0.1', port=8458 if REVIEW else 8457 if DRILL else 8456, access_log=False)

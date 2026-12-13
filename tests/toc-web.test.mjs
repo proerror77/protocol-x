@@ -22,3 +22,12 @@ test('device receipt precedes human acknowledgement and never replaces it',()=>{
   assert.deepEqual(rows.map(r=>r.title),['设备收到','人员接单']);
   assert.match(rows[0].note,/v3/);
 });
+
+import {routeChange} from '../toc_web/ui/state.js';
+test('via comparison is relative to the initial task and preserves road names',()=>{
+  const base={meters:1000,seconds:144,coordinates:[[114,22],[114.1,22]],streets:['甲','乙']};
+  const revised={meters:1200,seconds:160,coordinates:[[114,22],[114.05,22.01],[114.1,22]],streets:['甲','丙','丙']};
+  assert.deepEqual(routeChange(base,revised),{meters:200,seconds:16,added:['丙'],removed:['乙']});
+  assert.equal(routeChange(base,{...base}),null);
+  assert.equal(routeChange(null,revised),null);
+});

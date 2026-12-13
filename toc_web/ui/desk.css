@@ -82,3 +82,53 @@ footer b,footer small{display:block;white-space:nowrap}
  aside{top:0;right:0;bottom:0;max-height:none;border:0;border-left:1px solid var(--edge);border-radius:0;background:#0b1e2d}
  #globe .terrain-tools{max-width:calc(100% - 112px)}
 }
+#controls button:nth-child(3){font-size:13px}
+.via-pin{background:#102336;color:white;border:2px solid white;border-radius:50%;text-align:center;line-height:24px;font-weight:bold;box-shadow:0 2px 6px #0008}
+.old-line:before,.new-line:before{content:"";display:inline-block;width:18px;height:4px;background:#ed6928;vertical-align:middle;margin-right:6px}
+.new-line:before{background:#59ffe3}
+main:has(#street[aria-pressed=true]) .new-line:before{background:#367fff}
+
+#events button{min-width:92px}
+#content .old-line,#content .new-line{white-space:nowrap}
+#routeStatus{font-size:12px;color:var(--sea);background:none}
+#routeStatus.pending{color:var(--gold);border-color:#aa7939}
+#content article.route-review{margin:6px 0 14px;border-top:none;border-bottom:1px solid var(--edge);padding:0 0 12px}
+#content .route-review .approve{background:var(--sea);color:#09232a;font-weight:650}
+#content .route-review .inspect{width:100%;text-align:left;color:var(--gold)}
+@media(max-width:620px){#routeStatus{padding:5px}header:has(#routeStatus:not([hidden])) .flag{font-size:10px;padding:2px 4px}header:has(#routeStatus:not([hidden])) h1 svg{display:none}}
+#globe.warming{opacity:0;pointer-events:none}
+#mapLoading{position:absolute;z-index:2;left:50%;top:20px;transform:translateX(-50%);border-radius:5px;color:var(--ink);background:var(--panel);padding:6px 10px;white-space:nowrap;pointer-events:none}
+@media(max-width:930px){#mapLoading{top:72px}}
+#content small{overflow-wrap:anywhere}
+@media(min-width:931px) and (max-height:845px){nav button{padding:5px 9px}#controls{flex-direction:row}#globe .terrain-info{bottom:95px}}
+#content .process-link{width:100%;margin:4px 0;color:var(--sea)}
+.process-stage progress{display:block;width:100%;height:5px;accent-color:var(--sea)}
+.process-stage .late{accent-color:var(--gold)}
+.process-trace{margin:10px 0 0 4px;padding-left:12px;border-left:1px solid var(--edge)}
+.process-trace div{position:relative;display:flex;gap:14px;align-items:center;font-size:12px;color:var(--mute);line-height:23px}
+.process-trace div:before{content:"";position:absolute;left:-16px;width:7px;height:7px;border-radius:50%;background:#6d8ba1}
+.process-trace div:last-child:before{background:var(--sea)}
+.process-trace div:last-child{color:var(--ink)}
+@media(min-width:931px){nav:has(#processTab:not([hidden])) button{padding:6px 10px}}
+@media(max-width:930px){nav{max-width:calc(100% - 16px);overflow-x:auto;white-space:nowrap}}
+.scenario form,#fieldReport{padding:12px 0;border-block:1px solid var(--edge);margin:8px 0}
+.scenario input,.scenario textarea,#fieldReport input{border:1px solid var(--edge);background:#061521;border-radius:6px;color:var(--ink);font:inherit;padding:8px;width:100%;min-width:0}
+.scenario textarea{resize:vertical;margin-top:10px;min-height:74px}
+.choices,.decision-inputs{display:grid;gap:7px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.decision-inputs{grid-template-columns:repeat(3,minmax(0,1fr))}
+#content .decision-inputs label{display:grid;gap:4px;font-size:12px;color:var(--mute)}
+#content .choices button{display:grid;gap:6px;text-align:left;padding:10px;margin:0}
+.choices small{font-size:11px}
+.scenario .approve{background:var(--sea);color:#09232a;font-weight:650}
+.scenario .ok{color:var(--sea)}
+#fieldReport label{display:flex;align-items:center;gap:10px;margin:8px 0}
+#fieldReport input{width:100px}
+@media(min-width:1150px){
+ main:has(.scenario):has(aside:not([hidden])) :is(#globe,#flat){right:388px}
+ aside:has(.scenario){width:388px}
+}
+@media(min-width:931px) and (max-height:980px){
+ nav:has(#scenarioTab:not([hidden])) button{padding:4px 10px}
+ main:has(#scenarioTab:not([hidden])) #controls{flex-direction:row}
+ main:has(#scenarioTab:not([hidden])) #globe .terrain-info{bottom:95px}
+}
