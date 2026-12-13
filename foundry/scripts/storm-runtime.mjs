@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 const url = new URL(process.env.DATABASE_URL);
 assert.equal(url.hostname, '127.0.0.1');
 assert.equal(url.password, 'synthetic-only');
-assert.equal(process.env.EIGOS_PG_SCHEMA, 'eigos_toc_response');
+assert.match(process.env.EIGOS_PG_SCHEMA, /^eigos_toc_(response|workshop[0-9]+)$/);
+const workshop = process.env.EIGOS_PG_SCHEMA.startsWith('eigos_toc_workshop');
 assert(!process.env.TOC_EDGE_BRIDGE_URL);
 const runtime = name => import(pathToFileURL(resolve('packages/runtime', name + '.ts')));
 const { loadInstallation } = await runtime('installation');
@@ -28,7 +29,12 @@ async function execute() {
   await checkInstallation(installation, metadata, bindings);
   const model = await metadata.active();
   assert.equal(model.digest, installation.model.digest);
-  const access = await actor('exercise-planner');
+  const access = await actor(workshop ? 'local-developer' : 'exercise-planner');
+  if (workshop) {
+    const {installedSolutionViews} = await runtime('solution-views');
+    const {items} = await installedSolutionViews(db,access,model);
+    assert(items.some(item => item.solution === 'project-toc' && item.views.some(v => v.id === 'impacts')));
+  }
   const reviewer = await actor('exercise-reviewer');
   const live = new Objects(db, model, access);
   const scenarios = new Scenarios(db);

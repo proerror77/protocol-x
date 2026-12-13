@@ -1,0 +1,82 @@
+# TOC 作为 Foundry Solution 的隔离验收
+
+本次只在本机合成环境操作，使用 MDN-Foundry PR #111 的 d39b8dd、MDN-Apollo 的 0be4ff3、Protocol X 的 #37 和 #36。主仓库、手机中的正式应用和现有 ATAK 配置保持不变。各项状态以实际读回为准。
+
+## 职责与验收矩阵
+
+| 阶段 | 验证过的行为 | 未验证或未迁移 |
+| --- | --- | --- |
+| P0 资产与权威 | 场景以 Foundry 的 TransferLeg 为权威。#33、#36 的现有地图为专业工具，#34、#35、#37 为接入及回归基线 | 其余旧接口仍可写旧库，未作生产切换 |
+| P1 Workshop | 扩展已有 SolutionView 和受信组件注册。授权列投影、检视器、筛选、切换清理、5 秒任务刷新 | 可视化布局设计器、多屏跨页选中、完整组件目录 |
+| P2 地图 | 在 Workshop 内用本机 Cesium 与香港 5 m DTM 显示三维地形和 50 m 等高线。地点与对象详情双向联动 | 路线规划和回放仍在专业视图。未完成多地区瓦片、全量订阅或超大对象集性能验收 |
+| P3 Solution | 以 mdn-solution-package-v1、客户 overlay、受信实现安装，重复安装返回相同 ID。16 个视图通过原生 installed_solution_views 读回 | 尚未发布生产制品 |
+| P4 Operator | 单一会员关联独立 Android 演练端和合成 TAK 端。协议复用 OperatorClient。司机不符、终端吊销、错误修订均被拒绝 | 真实 ATAK 证书、OpenTAK 双向转送及第二台真机未验。独立演练使用固定测试绑定，无生产身份委托 |
+| P5 输入 | 合成 TAK 输入通过原生 Task 和 Worker 写为 unconfirmed 观测。CSV 经快照、Pipeline、Indexing 写入结果对象 | 没有开启外部位置、天气、航班、视频、实时交通等实况采集 |
+| P6 自动化 | 接单触发 TransferLegDispatchStateLog 状态变化，Observation Interest 收到完成状态，Object Rule 与 Workflow 新建上车点核实需求 | 台风演练的时钟、规则输入与部分编排仍依赖本地演练服务 |
+| P7 决策 | 原生资源预约、审批快照、过期快照拒绝、Scenario 原子合并、DecisionLoop 复盘和下一场景召回 | 两个身份由演练脚本操作。Worker 使用明确 Action 输入，无模型推理证明 |
+| P8 现场 | 手机读到已分配任务，设备回执与接单动作分离。重复提交只有一份接单。审批后手机读回 v5 | 尚未验证乘客交接、实况通知、真实任务结果。演练 Outbox 的 2 条频道通知和 1 条 RNS 下发保持 pending |
+| P9 离线 | 模拟连接失败，重新创建队列实例后重试原版本和键。独立演练验证席位接管、旧指令拒绝和停止确认 | 真实断网、多站点、离线授权租约及多设备冲突 |
+| P10 Apollo | 临时签名、Hub/Spoke、本机适配器在另一隔离库安装，二次对账 in_sync。数据库副本升级 3.4.1。带 Pipeline 的直接回滚被拒，另库恢复基线并比对 | 未部署生产、未执行数据迁移式在线回滚，未验证跨主机签名分发 |
+| P11 交付 | 设备、HTTP、浏览器、原生运行时和存储独立读回 | 连续试运行、成本、容量、值班交接及人工效果评估待执行 |
+
+## 复现环境
+
+需要 Node 22、带匹配依赖的 Foundry 与 Apollo 源码、Docker、Python Playwright 和 Chrome。使用独占本机演练库。进入 Protocol X 仓库后设置下列环境。所有密钥都由操作者在本机新建，不放进 URL、源码和日志。
+
+```sh
+export TOC_HOME="$PWD"
+export ENGINE=/absolute/path/to/MDN-Foundry
+export TOC_APOLLO=/absolute/path/to/MDN-Apollo
+export TOC_GEODATA=/absolute/path/to/terrain/data
+export TOC_PG_CONTAINER=toc-evidence-local
+docker run --rm -d --name "$TOC_PG_CONTAINER" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=synthetic-only postgres:17-alpine
+export DATABASE_URL="postgresql://postgres:synthetic-only@$(docker port "$TOC_PG_CONTAINER" 5432/tcp)/postgres"
+export EIGOS_PG_SCHEMA=eigos_toc_workshop4 TOC_DEST_SCHEMA=eigos_toc_workshop5
+export EIGOS_AUTH_MODE=development HOST=127.0.0.1 PORT=18480 PUBLIC_URL=http://127.0.0.1:18480
+export EIGOS_DEV_TOKEN="$(openssl rand -hex 32)"
+export TOC_EXERCISE_KEY="$(openssl rand -hex 32)"
+unset TOC_EDGE_BRIDGE_URL TOC_EDGE_BRIDGE_TOKEN
+cd "$ENGINE"
+node --import tsx "$TOC_HOME/foundry/workshop/install.mjs"
+node --import tsx "$TOC_HOME/foundry/workshop/apollo.mjs"
+export EIGOS_PG_SCHEMA="$TOC_DEST_SCHEMA"
+node --import tsx "$TOC_HOME/foundry/workshop/seed.mjs"
+node --import tsx "$TOC_HOME/foundry/workshop/tak-task.mjs"
+```
+
+TOC_GEODATA 需要 cesium-1.130.0 和 hk-terrain 两个子目录，见 #36。演练组合构建从 Foundry 源码载入决策接口，将独立 Workshop 制品输出到忽略的 data/workshop 目录。它在基础 TOC 包上增加两种对象、数据源和决策策略。基础安装清单与 Workshop 安装清单不能混用。Apollo 只负责签名归档的分发、验证和调用适配器，适配器需预安装受信宿主、匹配源码及运行依赖。演练公私钥和 Hub 临时数据仅在单次验收中有效。
+
+在同一环境下分别启动 `node --import tsx "$TOC_HOME/foundry/workshop/gateway.mjs" --prebuilt` 和 `node --import tsx "$TOC_HOME/foundry/workshop/field.mjs"`。浏览器访问 http://127.0.0.1:18480/workbench/ 并使用本机开发凭据，从业务应用进入 project-toc。可运行 `python3 "$TOC_HOME/scripts/check_workshop.py" --show` 在单独窗口查看，或使用 --watch 等待真机接单。仅受信演练用户可使用。所有演练入口限本机，严禁使用真实坐标、人员数据或生产凭据。
+
+## 设备和回执
+
+仅在获授权的测试设备上部署 :exercise 与配套的仪器测试包。使用 SDK 36、JDK 17 和显式 ANDROID_SERIAL。部署前核对应用 ID、端口、设备用户与绑定文件。独立包只有网络权限，无法读取正式包登录状态。生产应用使用原本的接单契约；演练收件回执额外要求 expected_version。
+
+```sh
+cd "$TOC_HOME/android"
+./gradlew -PtocExercise=true :exercise:assembleDebug :exercise:assembleDebugAndroidTest
+adb -s "$ANDROID_SERIAL" install -t exercise/build/outputs/apk/debug/exercise-debug.apk
+adb -s "$ANDROID_SERIAL" install -t exercise/build/outputs/apk/androidTest/debug/exercise-debug-androidTest.apk
+adb -s "$ANDROID_SERIAL" reverse --no-rebind tcp:18481 tcp:18481
+adb -s "$ANDROID_SERIAL" shell run-as com.mandonothing.ops.exercise mkdir -p files
+printf '%s' "$TOC_EXERCISE_KEY" | adb -s "$ANDROID_SERIAL" shell -T 'run-as com.mandonothing.ops.exercise sh -c "umask 077; cat >files/exercise-token"'
+adb -s "$ANDROID_SERIAL" shell am instrument -w com.mandonothing.ops.exercise.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+首次接单后等到核实需求出现，运行如下命令。离线测试使用不可用的本地端口，不改变手机的网络设置。只在新的独立库中对未接单任务运行 verify-guards.mjs，以隔离第二个合成身份和撤销用例。退出演练后用 `adb -s "$ANDROID_SERIAL" reverse --remove tcp:18481` 移除这条测试转发。
+
+```sh
+cd "$ENGINE"
+node --import tsx "$TOC_HOME/foundry/workshop/retrospective.mjs"
+node --import tsx "$TOC_HOME/foundry/workshop/verify.mjs"
+bash "$TOC_HOME/foundry/workshop/restore-check.sh"
+```
+
+如需接入 #36 地图和 #37 路况演练，请在两份改动的组合工作区使用独立 SQLite 文件，设置 TOC_WORKSHOP_EXERCISE_SCHEMA 为上面的目标 schema、TOC_STORM_ENGINE 为 ENGINE、TOC_STORM_DB 为 DATABASE_URL、OPS_HK_OSRM_PORT 为本机路网端口，并确保 data/workshop 下有该安装清单。演练路线生成独立 TransferLeg，不会覆盖真机接单的 hk-shuttle-01。现场接口只允许演练中预置的一个任务。
+
+## 交接与回退
+
+- 本机验收安装 ID 为 b104646b-9b59-413c-bfc1-aafb38fcbc71。制品包摘要 786519de45618faee5bac41b7f9c050498f33fd12ef5a8f22d0a10b9680c9972，激活版本 d7e6c99873644c62165b935cf72a3c0c4810f16579c365a4e2112098e0334013。重新安装时安装 ID 与激活版本可能变化。
+- 确认 Workshop、Operator 收件箱和 PostgreSQL 的 transfer ID、修订及状态一致。核实未完成的观察、异常和出站任务。已提交、传输成功、人员接单与任务交付分别记录。合成耗时 38 分钟只用于验证决策复盘。
+- 发现发布版本不一致、过期绑定或重复接单，立即停用该演练入口，保留原始任务与回执。禁止把 pending 数据导入生产，也不要启动连接实际服务的 Effects Worker。
+- 升级前保存数据库、输入快照、宿主版本、签名归档、安装清单及 overlay。恢复时在独立库安装 btree_gist 后读回。restore-check.sh 只验证数据库快照及副本升级，生产切换前仍需核对增量写入、外部数据和设备队列。

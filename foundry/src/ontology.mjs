@@ -264,7 +264,7 @@ const impactParameters = {
 
 export const tocOntologyDocument = {
   id: 'TocOperations',
-  version: '3.3.0',
+  version: '3.4.0',
 
   // ===========================================================================
   // R5 — Shared Properties & Value Types
@@ -533,6 +533,20 @@ export const tocOntologyDocument = {
   // R2 & R3 — ObjectTypes (17 Domain/Join + 3 ProcessLog + Scenario = 21)
   // ===========================================================================
   objectTypes: [
+    {
+      apiName: 'OperatorEndpoint', displayName: 'Operator endpoint',
+      description: 'Verified client registration for a single event membership, never a raw credential',
+      primaryKey: 'id', titleProperty: 'client', interfaces: {},
+      properties: { id: textProp('Opaque per-event binding key'), membershipId: textProp('Operator membership'),
+        client: textProp('Client family'), suspended: boolProp('Disable this client independently of the person') },
+    },
+    {
+      apiName: 'FieldReceipt', displayName: 'Field receipt', description: 'Device receipt distinct from operator acceptance',
+      primaryKey: 'id', titleProperty: 'status', interfaces: {},
+      properties: { id: textProp('Delivery correlation key'), endpointId: textProp('Receiving client'),
+        transferId: textProp('Delivered transfer'), taskRevision: intProp('Delivered revision',1),
+        status: textProp('Receipt lifecycle'), receivedAt: dateTimeProp('Device confirmation',true) },
+    },
     {
       apiName: 'OperationalResponse', displayName: 'Operational response',
       description: 'Independent incident, responsibility and outcome for one monitored requirement',
@@ -1327,6 +1341,15 @@ export const tocOntologyDocument = {
   // R1 & R2 — LinkTypes (35 total: 32 domain/join/M2M + 3 ProcessLog)
   // ===========================================================================
   linkTypes: [
+    { apiName: 'EndpointMembership', description: 'Clients of a single operator membership',
+      from: { type: 'OperatorEndpoint', name: 'membership', cardinality: 'one' },
+      to: { type: 'EventMembership', name: 'endpoints', cardinality: 'many' } },
+    { apiName: 'ReceiptEndpoint', description: 'Delivery to an enrolled endpoint',
+      from: { type: 'FieldReceipt', name: 'endpoint', cardinality: 'one' },
+      to: { type: 'OperatorEndpoint', name: 'receipts', cardinality: 'many' } },
+    { apiName: 'ReceiptTransfer', description: 'Delivery evidence for a transfer',
+      from: { type: 'FieldReceipt', name: 'transfer', cardinality: 'one' },
+      to: { type: 'TransferLeg', name: 'fieldReceipts', cardinality: 'many' } },
     { apiName: 'ResponseRequirement', description: 'Response ownership follows the monitored question',
       from: { type: 'OperationalResponse', name: 'requirement', cardinality: 'one' },
       to: { type: 'InformationRequirement', name: 'responses', cardinality: 'many' } },
@@ -1561,6 +1584,10 @@ export const tocOntologyDocument = {
   // R6 — Guard & Domain Functions
   // ===========================================================================
   functionTypes: [
+    { apiName: 'CanReceiveTransfer', description: 'Check assignment, event, membership, endpoint and exact revision',
+      parameters: { type:'object', properties:{ endpoint: objectRefJsonSchema, transfer: objectRefJsonSchema,
+        taskRevision: {type:'integer',minimum:1} }, required:['endpoint','transfer','taskRevision'], additionalProperties:false },
+      returns: { type:'boolean' } },
     { apiName: 'EvaluateRouteImpact', description: 'Evaluate bound requirement revisions and supersede prior response',
       edits: true, parameters: impactParameters, returns: objectRefJsonSchema },
     {
@@ -1733,6 +1760,42 @@ export const tocOntologyDocument = {
   // R6 — Actions (Explicit business intent, ObjectRef params, full guards)
   // ===========================================================================
   actionTypes: [
+    { apiName: 'BindOperatorEndpoint', description: 'Register an externally verified client binding',
+      parameters: { type:'object', properties:{ id:snapshotSchema, membership:objectRefJsonSchema,
+        client:{type:'string',enum:['protocol_x','atak']} }, required:['id','membership','client'],additionalProperties:false },
+      objectParameters:{membership:'EventMembership'}, submissionCriteria:[],
+      rules:[
+        {op:'createObject',object:{type:'OperatorEndpoint',id:input('id')},properties:{
+          id:input('id'),membershipId:inputPath('membership','id'),client:input('client'),suspended:lit(false)}},
+        {op:'addLink',link:'EndpointMembership',from:{type:'OperatorEndpoint',id:input('id')},
+          to:{type:'EventMembership',id:inputPath('membership','id')}}],
+      result:{type:'OperatorEndpoint',id:input('id')} },
+    { apiName:'SuspendOperatorEndpoint',description:'Revoke one endpoint',
+      parameters:{type:'object',properties:{endpoint:objectRefJsonSchema,expectedRevision:{type:'integer',minimum:1}},
+        required:['endpoint','expectedRevision'],additionalProperties:false},
+      objectParameters:{endpoint:'OperatorEndpoint'},submissionCriteria:[],
+      rules:[{op:'editObject',object:input('endpoint'),expectedRevision:input('expectedRevision'),properties:{suspended:lit(true)}}],
+      result:{type:'OperatorEndpoint',id:inputPath('endpoint','id')} },
+    { apiName:'RecordFieldReceipt',description:'Record delivery without moving dispatch state',
+      parameters:{type:'object',properties:{id:snapshotSchema,endpoint:objectRefJsonSchema,transfer:objectRefJsonSchema,
+        taskRevision:{type:'integer',minimum:1},receivedAt:{type:'string',format:'date-time'}},
+        required:['id','endpoint','transfer','taskRevision','receivedAt'],additionalProperties:false},
+      objectParameters:{endpoint:'OperatorEndpoint',transfer:'TransferLeg'},
+      submissionCriteria:[{function:'CanReceiveTransfer',arguments:{endpoint:input('endpoint'),transfer:input('transfer'),
+        taskRevision:input('taskRevision')},message:'Stale or unassigned endpoint'}],
+      rules:[
+        {op:'createObject',object:{type:'FieldReceipt',id:input('id')},properties:{id:input('id'),
+          endpointId:inputPath('endpoint','id'),transferId:inputPath('transfer','id'),
+          taskRevision:input('taskRevision'),status:lit('received'),receivedAt:input('receivedAt')}},
+        {op:'addLink',link:'ReceiptEndpoint',from:{type:'FieldReceipt',id:input('id')},to:{type:'OperatorEndpoint',id:inputPath('endpoint','id')}},
+        {op:'addLink',link:'ReceiptTransfer',from:{type:'FieldReceipt',id:input('id')},to:{type:'TransferLeg',id:inputPath('transfer','id')}}],
+      result:{type:'FieldReceipt',id:input('id')} },
+    { apiName:'ArchiveFieldReceipt',description:'Retain historical receipt',
+      parameters:{type:'object',properties:{receipt:objectRefJsonSchema,expectedRevision:{type:'integer',minimum:1}},
+        required:['receipt','expectedRevision'],additionalProperties:false},
+      objectParameters:{receipt:'FieldReceipt'},submissionCriteria:[],
+      rules:[{op:'editObject',object:input('receipt'),expectedRevision:input('expectedRevision'),properties:{status:lit('archived')}}],
+      result:{type:'FieldReceipt',id:inputPath('receipt','id')} },
     {
       apiName: 'StartOperationalResponse', description: 'Bind one response stream to a requirement',
       parameters: { type: 'object', additionalProperties: false, required: ['requirement', 'owner'],

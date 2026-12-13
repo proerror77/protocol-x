@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -88,11 +89,20 @@ class Command(StrictModel):
     episode: int | None = Field(default=None, ge=1, strict=True)
 
 
+def exercise_schema():
+    schema = os.getenv("TOC_WORKSHOP_EXERCISE_SCHEMA", "eigos_toc_response")
+    if not re.fullmatch(r"eigos_toc_(response|workshop[0-9]+)", schema):
+        raise ValueError("Only isolated TOC exercise schemas are supported")
+    return schema
+
+
 def engine(payload):
     """Use a test-only source checkout with an isolated, loopback PostgreSQL schema."""
     root = Path(os.environ["TOC_STORM_ENGINE"]).resolve()
+    schema = exercise_schema()
+    manifest = ROOT / ("foundry" if schema == "eigos_toc_response" else "data/workshop/" + schema) / "manifest.json"
     env = {"PATH": os.environ["PATH"], "DATABASE_URL": os.environ["TOC_STORM_DB"],
-           "EIGOS_PG_SCHEMA": "eigos_toc_response", "EIGOS_SOLUTION_MANIFEST": str(ROOT / "foundry/manifest.json")}
+           "EIGOS_PG_SCHEMA": schema, "EIGOS_SOLUTION_MANIFEST": str(manifest)}
     try:
         result = subprocess.run(["node", "--import", "tsx", str(ROOT / "foundry/scripts/storm-runtime.mjs")],
                                 cwd=root, env=env, input=dump(payload), text=True, capture_output=True,
@@ -312,7 +322,8 @@ def mutate(state, cmd, now):
 def register_storm(app, store, identity, pilot):
     if pilot or is_postgres(store.path) or not os.getenv("TOC_STORM_ENGINE") or not os.getenv("TOC_STORM_DB"):
         return
-    path = store.path + ".responses"
+    schema = exercise_schema()
+    path = store.path + (".responses" if schema == "eigos_toc_response" else "." + schema)
     with connect(path, write=True) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS storm_runs(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
 

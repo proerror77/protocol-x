@@ -2,7 +2,9 @@
 
 Project TOC 的 **MDN Man Do Nothing Foundry** 业务解决方案包，遵循 `@mdn-foundry/engine` v0.2.1 的 `ontology-installation-v1` 安装契约。
 
-## 目录结构
+[3.4.0 Workshop、Apollo 与 Operator 联合验收](../docs/TOC-FOUNDRY-ACCEPTANCE.md)
+
+## 早期包结构（历史参考）
 
 - `src/ontology.mjs`：TOC 双域（Golf + Conference）完整 `OntologyDocument` 源码，涵盖：
   - `WorkItem` / `ReservableResource` / `ProcessLog` / `Scenario` 四个 Interface

@@ -210,6 +210,14 @@ function evaluateRouteImpact(input, context) {
 
 export async function register() {
   const handlers = new Map([
+    ['CanReceiveTransfer', async ({endpoint, transfer, taskRevision}, {objects}) => {
+      const client = await objects.read(endpoint);
+      const member = await objects.read({type:'EventMembership',id:client.properties.membershipId});
+      const task = await objects.read(transfer);
+      return client.properties.suspended === false && member.properties.suspended === false
+        && member.properties.eventId === task.properties.eventId && member.properties.personId === task.properties.driverId
+        && task.revision === taskRevision && task.properties.dispatchState === 'assigned';
+    }],
     ['EvaluateRouteImpact', evaluateRouteImpact],
     [
       'CanTransitionDispatchState',
