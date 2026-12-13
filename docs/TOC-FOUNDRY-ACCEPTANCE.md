@@ -155,3 +155,14 @@ node --import tsx "$TOC_HOME/foundry/workshop/machinery-worker.mjs"
 3. 每个独立演练库只运行一个该 Worker，不能和其他任务共享队列。它使用 Foundry 原生 watchMachinery、ChangeSubscriptions、ObservationInterests、Automation 和 ProcessNotifications，在同一会话投递已提交变更。默认不消费业务外发 Outbox，不执行实际调度。人员交接和路线提交产生站内通知，等待原司机停止超过 300 秒、派发后超过 900 秒未接单分别触发提醒。撤回后前一个状态的延迟通知应由当前状态核验拦截。路线状态的提交与失效由 Function 和 Action 复核，保留当时的历史审批。
 4. Worker 只在变更扫描追上且关联任务已完成后取消过期的路线订阅。失败状态保留供核对。进程重启沿用原 schema、会话和订阅请求键，不得把确认过的旧事件投向新会话。隔离 Agents 的内存库重启后不具备跨进程持久性。
 5. 先执行 Web 侧双窗口路线测试，再执行三人交接测试。待队列收敛后从引擎目录运行 `node --import tsx "$TOC_HOME/foundry/workshop/verify-machinery.mjs"`。逐条核对原会话中的请求 ID、订阅、对象和提交区间，检查每条事件仅有一份。事件投递无法证明模型已读取或决定下一步。
+
+## 受控接驳时间比较与结果复核
+
+配套 TOC Web 使用 foundry/workshop/decision-desk.mjs。该适配器仅用于上述本机单任务演练，使用启动配置中的专属 schema、固定 release 与现有 Node 22、tsx 运行时。不要将它注册为任意指令执行服务。
+
+- prepare 读取已接单的 hk-shuttle-01，通过 PlanShuttleRoute 取得任务两端的静态驾驶时长。方案 A 在预计就绪时出发，B 增加集合等待时间。两个持久化 Scenario 分别演练 ReschedulePickup 并生成固定审阅快照。不会合并到当前任务。需求与既往决策版本参与内容摘要。保守预留值为本任务已核实合成样本中的最大正偏差，不能据此推断一般延误概率。
+- approve 仅供 Web 人工选择分支调用。五分钟窗口内重新核验任务、司机、路网、信息需求、历史决策和 Scenario 快照。以 exercise-reviewer 身份执行 ApproveAndMergeScenarioReview，保留理由、放弃项、预期耗时和关联证据。合成演练的多个身份仍由同一服务操作，不证明独立人员授权。没有启用任何外部通知发送器。
+- report 按人员、任务修订、决策修订和核实窗口接收合成耗时。经 exercise-feed、InputSnapshots、Pipeline、Indexing 写入 TransferOutcome，独立读取后进入 ready_for_review。重试同一决策不得覆盖不同的历史耗时。使用单写入进程，原 retrospective.mjs 含覆盖测试 CSV 的步骤，不能同时运行。
+- verify 从原观测读回实际时间，检查观测修订和决策绑定，明确选择结论后才确认 Decision Loop。后续 Scenario 可召回历史。多源冲突、正式设备认证、行驶时长的独立定位核查及生产发布均在本次隔离演练范围外。
+
+联调记录中，原生适配器使用规则样本验证了独立 Scenario、演练批准、现场上报、人工复核接口和后续召回。模型只参与新的建议型比较，不得从模型输出调用批准或执行操作。
