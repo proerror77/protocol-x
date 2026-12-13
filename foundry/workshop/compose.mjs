@@ -49,6 +49,12 @@ export async function compose(engine, root, dir) {
     const {addProcessLogs}=await engine('packages/ontology/process-definition');
     (await import('./processes.mjs')).processes(doc,addProcessLogs);
   }
+  const layers=process.env.TOC_LAYER_PIPELINE==='1';
+  if(layers) {
+    if(!routes||process.env.TOC_MACHINERY!=='1') throw Error('Layer profile requires the synthetic Machinery installation');
+    doc.version='3.5.0';
+    (await import('./layer-model.mjs')).addLayers(doc,(await engine('packages/ontology/process-definition')).addProcessLogs);
+  }
   const model = new Ontology(doc);
   const pkg = {format:'eigos-ontology-package-v1', ontology:doc.id, version:doc.version,digest:model.digest,document:doc};
   const manifest = JSON.parse(await readFile(resolve(root,'manifest.json'),'utf8'));
@@ -56,6 +62,7 @@ export async function compose(engine, root, dir) {
   const extensions = await readFile(resolve(root,'workshop/decisions.mjs'),'utf8');
   const overlays = drill ? ['handoff-handler.js'] : [];
   if (routes) overlays.push('route-handler.js');
+  if(layers) overlays.push('layer-handler.js');
   const code = await Promise.all(overlays.map(file=>readFile(resolve(root,'workshop',file),'utf8')));
   const registration = drill ? extensions.replace('  return base;',()=>code.join('')+'\n  return base;') : extensions;
   const module = implementation.replace('export async function register()', 'async function registerBase()') + '\n' + registration;

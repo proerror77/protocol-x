@@ -166,3 +166,11 @@ node --import tsx "$TOC_HOME/foundry/workshop/machinery-worker.mjs"
 - verify 从原观测读回实际时间，检查观测修订和决策绑定，明确选择结论后才确认 Decision Loop。后续 Scenario 可召回历史。多源冲突、正式设备认证、行驶时长的独立定位核查及生产发布均在本次隔离演练范围外。
 
 联调记录中，原生适配器使用规则样本验证了独立 Scenario、演练批准、现场上报、人工复核接口和后续召回。模型只参与新的建议型比较，不得从模型输出调用批准或执行操作。
+
+## 地图源的隔离升级与验收
+
+开启 `TOC_LAYER_PIPELINE=1`，沿用 Machinery 和 Decision Desk 演练参数。先备份原演练库，在本机恢复为单独的 `toc_layers_v11`，保留原 schema 名。使用该库和独立的 `<schema>-layers` 目录运行 compose.mjs 与 install.mjs --upgrade-layers。升级入口限定本机副本。安装器使用 prepareUpgrade、activateUpgrade 并复查安装幂等性。将输出 release 固定给新网关、Worker、采集、索引和 Web。旧环境保持原配置，可单独回到原入口。
+
+地图的四行分别表示气象实测、降雨临近预报、航空、人员定位的来源批次。单个测站和航班在批次内。map-feed 捕获 InputSnapshot，map-layer-frames 检查主键、来源枚举、状态、合成标记、摘要格式、载荷和行数。索引完成后通过 ReadMapLayers 读回 MapLayerFrame，核实摘要并写入本地发布回执。采集停止时，读取函数按有效期隐藏过期数据。Machinery 状态记录和 Automate 通知依赖新批次和 Worker 推进，不保证采集进程完全停机时也产生来源事件。
+
+在引擎目录运行 `node --import tsx "$TOC_HOME/foundry/workshop/verify-layers.mjs"`，核对当前 release、输入快照标识、构建、索引、四个对象版本与摘要、状态日志、四条通知规则及原任务版本。隔离副本验收保留 v11，实测天气降级后恢复、人员定位过期。自动化只产生站内通知。天气、预报和人员证据变化使旧研判上下文失效，航空只供接驳人员参考。旧 release 的评测不作为新版本结果。

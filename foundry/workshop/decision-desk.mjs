@@ -34,8 +34,19 @@ async function contextFor(w,revision) {
   check(!requirements.cursor,'信息需求超过单页容量，请人工复核');
   check(!prior.some(d=>d.properties.state==='pending_observation' &&
     d.properties.judgment?.expectedMetrics?.taskRevision===revision),'已有待回报决策，请先核实');
-  const fingerprint=hash(JSON.stringify([...requirements.items,...prior]
-    .map(x=>[x.ref.type,x.ref.id,x.revision]).sort()));
+  const evidence=[...requirements.items,...prior].map(x=>[x.ref.type,x.ref.id,x.revision]);
+  if(process.env.TOC_LAYER_PIPELINE==='1') {
+    const board=await bindings.functions.invoke(w.model,'ReadMapLayers',{},{
+      principal:w.actor.principal,objects:w.graph,signal:AbortSignal.timeout(6000)});
+    // This is a road shuttle. Airspace is informational and cannot approve or block it.
+    for(const row of board.frames.filter(f=>['weather','nowcast','tak'].includes(f.id))) {
+      evidence.push(['MapLayerFrame',row.id,row.revision,row.status,row.digest]);
+      const name={weather:'天气实测',nowcast:'降雨预报',tak:'人员位置'}[row.id];
+      if(row.status!=='fresh') questions.push(name+'缺少有效数据，需核实');
+      else if(row.synthetic==='yes') questions.push(name+'为合成演练，不能证明现场情况');
+    }
+  }
+  const fingerprint=hash(JSON.stringify(evidence.sort()));
   return {margin,history,questions,fingerprint};
 }
 

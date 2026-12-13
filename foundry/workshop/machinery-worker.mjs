@@ -30,10 +30,16 @@ const {model,actor,graph}=await world();
 assert.equal(model.release,process.env.TOC_EXERCISE_RELEASE);
 assert.equal((await graph.read(task)).properties.sourceSystem,'synthetic');
 const watch=(object,principal)=>watches.watchMachinery(principal,model,{
-  requestId:'toc-watch-'+object.id,conversationId,object});
+  requestId:'toc-watch-'+(process.env.TOC_LAYER_PIPELINE==='1'?model.release.slice(0,12)+'-':'')+object.id,conversationId,object});
 const subscription=await watch(task,actor);
 console.log('Subscribed',subscription.id);
 for(const [type,to,seconds,name] of [
+  ...(process.env.TOC_LAYER_PIPELINE==='1'?[
+    ['MapLayerFrameStatusLog','expired',0,'图层已过期，请重新核实数据来源'],
+    ['MapLayerFrameStatusLog','unavailable',0,'图层来源不可用，请检查连接'],
+    ['MapLayerFrameStatusLog','degraded',0,'图层数据不完整，请检查覆盖范围'],
+    ['MapLayerFrameStatusLog','fresh',0,'图层已收到有效观测'],
+  ]:[]),
   ['TransferLegHandoffStateLog','requested',0,'交接请求已提交，等待原司机确认停止'],
   ['TransferLegHandoffStateLog','requested',300,'交接等待超过五分钟，请联系原司机'],
   ['TransferLegDispatchStateLog','assigned',900,'分配后十五分钟未接单，请核实'],
