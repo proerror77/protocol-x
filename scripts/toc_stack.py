@@ -25,7 +25,7 @@ def assemble(dest,web,solution):
     tree=git('merge-tree','--write-tree',web,solution)
     if len(tree)!=40:
         raise SystemExit('Unresolved source combination')
-    paths=['app','foundry','web','toc_web','tests','scripts','docs','deploy/ptt/livekit-toc-loopback.yaml',
+    paths=['app','ontologies','foundry','web','toc_web','tests','scripts','docs','deploy/ptt/livekit-toc-loopback.yaml',
            'requirements.txt','requirements-dev.txt','requirements-pilot.txt']
     raw=subprocess.check_output(['git','archive',tree,'--',*paths],cwd=ROOT)
     dest.mkdir(mode=0o700,parents=True,exist_ok=False)
@@ -47,6 +47,7 @@ def check(role):
               'TOC_MACH_STATUS','TOC_MACH_SESSION','TOC_REPLAY_READER']
     if role=='worker':
         required.append('MDN_AGENTS_DEV_ADMIN_TOKEN')
+    required.extend(['ENGINE','TOC_AGENTS_HOME'])
     missing=[name for name in required if not os.environ.get(name)]
     if missing:
         raise SystemExit('Missing: '+', '.join(missing))
@@ -67,6 +68,7 @@ def check(role):
         if os.environ.get(name)!='1':
             raise SystemExit('Missing exercise switch '+name)
     for path in [ROOT/'foundry/workshop/decision-desk.mjs',ROOT/'toc_web/index.html',
+                 ROOT/'ontologies/golf.json',ROOT/'ontologies/conference.json',
                  ROOT/'data/package/dist/leaflet.js', ROOT/'data/workshop'/os.environ['EIGOS_PG_SCHEMA']/'manifest.json',
                  agents/'bin/mdn-agents-api',engine/'node_modules/tsx/package.json']:
         if not path.is_file():
@@ -118,6 +120,10 @@ def main():
         os.chdir(ROOT)
         os.environ.pop('MDN_AGENTS_DEV_ADMIN_TOKEN',None)
         os.execv(sys.executable,[sys.executable,'-m','toc_web.server'])
+    for name in ('TOC_MODEL_KEY','TOC_LK_SECRET','TOC_REPLAY_READER','TOC_GOOGLE_EMBED_KEY'):
+        os.environ.pop(name,None)
+    if args.role=='gateway':
+        os.environ.pop('MDN_AGENTS_DEV_ADMIN_TOKEN',None)
     node=shutil.which('node')
     if not node:
         raise SystemExit('Missing node')
