@@ -14,22 +14,39 @@ const phases = {
 };
 const status = { missing: '缺失', expired: '已过期', satisfied: '有效', conflict: '冲突', cancelled: '已停止' };
 const airport = [22.314, 113.936], crossing = [22.351, 114.066], hotel = [22.305, 114.17];
-let line, point;
+let line, point, renderRoute;
 if (window.L) {
   const map = L.map('map', { scrollWheelZoom: false });
   L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
     { attribution: '© Esri', maxZoom: 16 }).addTo(map);
   const alt = [airport, [22.331,114.013], [22.36,114.046], [22.379,114.11], [22.34,114.164], hotel];
-  L.polyline(alt, { color: '#8eb6ff', weight: 3, dashArray: '6 7' }).addTo(map);
-  line = L.polyline([airport, [22.321,114.01], crossing, [22.347,114.127], hotel], { weight: 4 }).addTo(map);
+  const alternate = L.polyline(alt, { color: '#8eb6ff', weight: 3, dashArray: '6 7' }).addTo(map);
+  const original = [airport, [22.321,114.01], crossing, [22.347,114.127], hotel];
+  line = L.polyline(original, { weight: 4 }).addTo(map);
   function mark(latlng, name, direction) {
     return L.circleMarker(latlng, { radius: 7, color: '#fff', fillOpacity: 1, weight: 2 })
       .addTo(map).bindTooltip(name, { permanent: true, direction, className: 'place' });
   }
-  mark(airport, '香港机场', 'bottom');
-  mark(hotel, '九龙酒店', 'bottom');
+  const start = mark(airport, '香港机场', 'bottom');
+  const end = mark(hotel, '九龙酒店', 'bottom');
   point = mark(crossing, '关键路口', 'top');
   map.fitBounds(alt, { padding: [38,55] });
+  let lastRun;
+  renderRoute = (run, row) => {
+    const imported = run.geometry.length > 0;
+    if (imported && !row.detour) alternate.remove();
+    else alternate.setLatLngs(imported ? row.detour.coordinates.map(([x,y]) => [y,x]) : alt).addTo(map);
+    $('alt-icon').hidden = imported && !row.detour;
+    $('alt-label').textContent = imported ? (row.detour ? '绕行候选' : '无已核实备用线') : '演练备用线';
+    if (run.run === lastRun) return;
+    lastRun = run.run;
+    const coords = imported ? run.geometry.map(([x,y]) => [y,x]) : original;
+    line.setLatLngs(coords);
+    start.setLatLng(coords[0]).setTooltipContent(imported ? '起点 A' : '香港机场');
+    end.setLatLng(coords.at(-1)).setTooltipContent(imported ? '终点 B' : '九龙酒店');
+    point.setLatLng(imported ? coords[Math.floor(coords.length/2)] : crossing).setTooltipContent('模拟路口');
+    map.fitBounds(line.getBounds(), { padding: [40,60], maxZoom: 15 });
+  };
 } else $('map').textContent = '地图引擎不可用，仍可查看证据与时间轴。';
 
 let state, busy = false, index = null;
@@ -70,6 +87,20 @@ function show() {
   $('inject').hidden = $('takeover').hidden = frozen;
   $('takeover').textContent = (row.seat === 'A' ? 'B' : 'A') + ' 席接管';
   $('finish').hidden = frozen || ['sent','stop_requested'].includes(row.phase);
+  renderRoute?.(state, row);
+  const impact = row.impact;
+  const box = $('impact');
+  box.hidden = !impact;
+  if (impact) {
+    const labels = { hold: '暂停提交', verify: '补充核实', reroute: '建议绕行', weather_review: '复核台风影响',
+      reschedule: '建议改时', confirm_stop: '核对停止回执', monitor: '持续监测', reassess: '重新评估', close: '已归档' };
+    box.replaceChildren(text('small', 'MDN Foundry · 影响记录 #' + impact.sequence),
+      text('strong', labels[impact.response] + ' · ' + impact.owner), text('em', impact.reason),
+      text('small', impact.provider === 'OSRM' ?
+        '原线 ' + (impact.meters / 1000).toFixed(1) + ' km · ' + Math.ceil(impact.seconds / 60) + ' 分钟 · 静态路网' :
+        '合成路线 · 不含实时路况'),
+      text('small', '路线 ' + impact.routeDigest.slice(0,10) + ' · ' + impact.policy));
+  }
   const decision = $('decision');
   decision.replaceChildren(text('strong', phases[row.phase]));
   if (row.choice) decision.append(text('small', '上次选择 · ' + row.choice.title + '　' + time(row.choice.pickup)));
@@ -88,6 +119,9 @@ function show() {
     const card = document.createElement('article');
     card.append(text('strong', option.title + '　+' + option.cost + ' HKD'),
       text('small', '出发 ' + time(option.pickup) + '　预计抵达 ' + time(option.eta)));
+    if (option.id === 'detour' && row.detour) {
+      card.append(text('small', `路网候选 ${(row.detour.meters/1000).toFixed(1)} km · 距模拟封闭点 ≥ ${row.detour.clearance} m · 待人工复核`));
+    } else if (option.id !== 'wait') card.append(text('small', '演练假设 · 非已验证道路'));
     if (!option.feasible) card.append(text('em', '当前不可用'));
     else if (!frozen && ['monitor','invalidated','stopped'].includes(row.phase)) {
       card.append(action('提交审阅', 'stage', option.id));
@@ -95,7 +129,7 @@ function show() {
     options.append(card);
   }
   const evidence = $('evidence');
-  evidence.replaceChildren(text('small', '证据 ' + row.digest.slice(0,12) + ' · 规则 hkg-v1'));
+  evidence.replaceChildren(text('small', '证据 ' + row.digest.slice(0,12) + ' · 规则 hkg-v2'));
   if (row.review) evidence.append(text('small', '审阅快照 ' + row.review.snapshot.slice(0,12)));
   if (row.receipt) evidence.append(text('small', 'MDN 读回 v' + row.receipt.revision + ' · ' + row.receipt.pickup));
   if (row.command) evidence.append(text('small', '指令 ' + row.command.slice(0,12)));

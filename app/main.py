@@ -209,7 +209,8 @@ def create_app(db_path=None):
                       if "device" not in user or field.event_access(conn, row["id"], user["actor"])]
             passkey_session = conn.execute("""SELECT expires_at FROM field_devices WHERE token_hash=?
                                            AND auth_method='passkey'""", (user["device"],)).fetchone() if "device" in user else None
-        return {"storm_drill": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
+        return {"route_impacts": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
+                "storm_drill": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
                 "mode": mode, "events": events, "roles": ["dispatcher", "staff"],
                 "identity": {k: v for k, v in user.items() if k != "device"}, "field_binding_enabled": field.enabled,
                 "email_enrollment": field.email_enrollment,

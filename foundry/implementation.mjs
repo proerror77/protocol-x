@@ -73,8 +73,75 @@ async function postEdgeBridge(path, payload, context, evidence) {
   ))) throw new Error('Missing or mismatched TOC delivery evidence');
 }
 
+import { createHash } from 'node:crypto';
+
+// Called under the Action's write lock. The caller cannot specify a response.
+function evaluateRouteImpact(input, context) {
+  const { impact, expectedRevision, sequence, event, phase, observedAt, evidence, digest } = input;
+  const next = { type: 'RouteImpact', id: impact.id.split(':')[0] + ':' + sequence };
+  return context.edit(next, async graph => {
+    const old = await graph.read(impact);
+    const p = old.properties;
+    const transfer = { type: 'TransferLeg', id: p.transferId };
+    const leg = await graph.read(transfer);
+    const run = transfer.id.slice('exercise-'.length);
+    if (leg.properties.sourceSystem !== 'synthetic' || transfer.id !== 'exercise-' + run ||
+        !/^[a-f0-9]{32}$/.test(run) || impact.id !== run + ':' + p.sequence ||
+        old.revision !== expectedRevision || p.status === 'archived' || p.phase === 'closed' ||
+        sequence !== p.sequence + 1 || Date.parse(observedAt) < Date.parse(p.observedAt)) {
+      throw new Error('Stale or unrelated route assessment');
+    }
+    const snapshot = JSON.parse(evidence);
+    const missing = [];
+    const facts = snapshot.observations;
+    for (const key of ['road', 'vehicle', 'weather', 'flight']) {
+      const saved = await graph.read({ type: 'InformationRequirement', id: run + key });
+      const { at, source, value, version } = facts[key];
+      const requirement = saved.properties;
+      const hash = createHash('sha256').update(JSON.stringify([key, { at, source, value, version }, requirement.status])).digest('hex');
+      if (requirement.transferId !== transfer.id || hash !== requirement.evidenceDigest ||
+          snapshot.versions[key] !== saved.revision || ![requirement.source,requirement.fallback].includes(source)) {
+        throw new Error('Stale or unrelated requirement: ' + key);
+      }
+      if (requirement.status !== 'satisfied' || Date.parse(requirement.validUntil) <= Date.parse(observedAt)) {
+        missing.push(requirement.owner);
+      }
+    }
+    const blocked = facts.road.value === 'blocked';
+    const excludePrimary = blocked || facts.road.value !== 'open' || missing.length > 0;
+    let response = 'monitor', severity = 'normal', owner = '调度席', reason = '持续关注接驳条件';
+    if (phase === 'closed' || phase === 'completed') {
+      response = 'close'; reason = '保留历史，不再建议下发';
+    } else if (phase === 'stop_requested') {
+      response = 'confirm_stop'; severity = 'critical'; owner = '车队席'; reason = '等待与停止指令匹配的现场回执';
+    } else if (missing.length) {
+      response = 'verify'; severity = 'unknown'; owner = missing.join('、'); reason = '信息缺失、冲突或过期，暂停方案提交';
+    } else if (blocked && p.provider === 'OSRM' && !(snapshot.detour?.clearance >= 200 &&
+        snapshot.detour?.radius === 200 && /^[a-f0-9]{64}$/.test(snapshot.detour.digest))) {
+      response = 'hold'; severity = 'critical'; owner = '交通席'; reason = '未找到避开模拟封闭区的候选，暂停提交并人工核实';
+    } else if (blocked) {
+      response = 'reroute'; severity = 'critical'; owner = '交通席'; reason = '原线封闭，排除原线并核实绕行条件';
+    } else if (facts.weather.value === 'severe') {
+      response = 'weather_review'; severity = 'high'; reason = '台风影响扩大，复核出发时间与车辆可用性';
+    } else if (facts.flight.value > 0) {
+      response = 'reschedule'; severity = 'high'; owner = '到港席'; reason = '航班延误，复核接机窗口';
+    } else if (p.excludePrimary) {
+      response = 'reassess'; reason = '通行已核实，重新比较方案，保留旧版审批记录';
+    }
+    await graph.edit(impact, expectedRevision, { status: 'archived' });
+    await graph.create(next, {
+      id: next.id, transferId: transfer.id, sequence, event, phase, observedAt, evidence, digest,
+      provider: p.provider, routeDigest: p.routeDigest, meters: p.meters, seconds: p.seconds, plannedAt: p.plannedAt,
+      policy: 'hk-shuttle-v1', response, severity, owner, reason, excludePrimary,
+      needsVerification: missing.length > 0, status: phase === 'closed' ? 'archived' : 'active',
+    });
+    await graph.link({ type: 'ImpactTransfer', from: next, to: transfer });
+  });
+}
+
 export async function register() {
   const handlers = new Map([
+    ['EvaluateRouteImpact', evaluateRouteImpact],
     [
       'CanTransitionDispatchState',
       async (args, context) => {

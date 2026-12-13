@@ -20,7 +20,7 @@
 ```sh
 export TOC_STORM_ENGINE=/absolute/path/to/MDN-Foundry
 export EIGOS_SOLUTION_MANIFEST="$PWD/foundry/manifest.json"
-export EIGOS_PG_SCHEMA=eigos_toc_storm
+export EIGOS_PG_SCHEMA=eigos_toc_impact
 docker run --rm -d --name toc-storm-test -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=synthetic-only postgres:17-alpine
 export TOC_STORM_DB="postgresql://postgres:synthetic-only@$(docker port toc-storm-test 5432/tcp)/postgres"
 (
@@ -39,3 +39,27 @@ python run.py --port 8386 --db /tmp/toc-storm-test.db
 交接时记录带 run 参数的页面地址、当前席位与代次、缺口编号、审阅快照和待确认指令。切换席位后，旧指令不能确认新请求。执行中收到停止请求必须等待停止回执。回放只读本地历史。结束关注会停止该次监测，保留历史。
 
 SQLite 保存演练历史，MDN 保存信息需求和方案，两边不具备分布式事务。MDN 超时或写入中断后应先核对原 run、Scenario 和 TransferLeg，避免重复操作。演练使用固定规则和手动注入观测。未做广域断网、多站点故障、真实路况、容量或连续值班验收。
+
+## 3.2.0 路线影响与处置
+
+独立演练使用 eigos_toc_impact 与 SQLite 的 .impact 文件。不要在仍运行 3.1.0 的 eigos_toc_storm 中覆盖发布。接入地图需同时包含 #36 的路线入口，配置本机 OPS_HK_OSRM_PORT 并使用对应香港路网。入口只在本机演练调度员选中有效路线时开放。地图发送两处坐标和所选候选摘要，服务端重算并核对摘要。路线变化返回 409。每次显式进入都会创建独立合成 TransferLeg，不修改实际接送任务。
+
+RegisterShuttleRoute 建立起始记录和 ImpactTransfer 链接。每次观测、审阅、接管或回执使用同一 run 的递增序号调用 RecordRouteImpact。MDN 编辑函数 EvaluateRouteImpact 在事务内核对四项信息需求的版本、证据摘要、来源和任务，归档旧记录，写入新 RouteImpact 并关联原任务。记录含路线指纹、静态车程、触发事件、阶段、责任席、处置及规则版本。evidence 中保留观测、核实请求、候选、命令、审阅与回执。原始折线仅保存在本地演练库。
+
+- 缺少证据时，要求责任席补核。冲突和过期均阻止提交。
+- 封闭按原线中间顶点附近 200 米模拟，有限尝试四处途经点，检查所有相邻点间线段的最近距离。只在候选通过检查时保留绕行供审阅。未找到则暂停。路况来自演练输入，OSRM 仅提供静态路网。搜索非全局最优，不能证明道路实际可通行。
+- 台风升级和航班延误触发时间复核。恢复需重新比较，原审批不复用。已发送时先等停止回执。结束时归档。
+- 本地先保存待写入的影响快照，重试使用相同请求 ID。写入未确认时禁止下一步。此前开立任务、更新信息需求与 Scenario 的调用仍跨库，异常需按原 ID 对账。
+
+运行 `python3 scripts/check_route_impact.py 8416` 验证地图到审批及回放。独立读回时按 run 替换下面的 psql 变量，核对每版都关联原接驳任务。此处的 approved 只涉及隔离库中的接驳时间。
+
+```sql
+SELECT o.id, o.properties->>'event' AS trigger_event, o.properties->>'response' AS response,
+       o.properties->>'owner' AS desk, o.properties->>'status' AS status,
+       (o.properties->>'evidence')::jsonb #>> '{detour,clearance}' AS clearance_m
+FROM eigos_toc_impact.objects o
+JOIN eigos_toc_impact.links l ON l.from_id=o.id AND l.type='ImpactTransfer'
+  AND l.projection=o.projection AND l.owner=o.owner
+WHERE o.type='RouteImpact' AND l.to_id='exercise-' || :'run'
+ORDER BY (o.properties->>'sequence')::int;
+```

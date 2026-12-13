@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Unit tests for TOC Foundry Solution (`TocOperations@3.1.0`) implementation handlers,
+ * Unit tests for TOC Foundry Solution (`TocOperations@3.2.0`) implementation handlers,
  * Ontology v3.0.0 schema contracts, lint rules, Scenario decisions, and manifest/package digests.
  */
 import assert from 'node:assert/strict';
@@ -21,7 +21,7 @@ async function main() {
   assert.equal(manifest.format, 'ontology-installation-v1');
   assert.equal(pkg.format, 'eigos-ontology-package-v1');
   assert.equal(pkg.ontology, 'TocOperations');
-  assert.equal(pkg.version, '3.1.0');
+  assert.equal(pkg.version, '3.2.0');
   assert.equal(manifest.definitionDigest, pkg.digest);
   assert.equal(
     createHash('sha256').update(implBytes).digest('hex'),
@@ -42,7 +42,7 @@ async function main() {
     'Site',
     'Room',
     'Flight',
-    'InformationRequirement',
+    'InformationRequirement', 'RouteImpact',
     'FlightObservation',
     'TakObservation',
     'TransferLeg',
@@ -264,6 +264,43 @@ async function main() {
     false,
   );
 
+  // Impact policy reads the saved requirement revisions inside the staged Action.
+  const run = 'a'.repeat(32);
+  const transferId = 'exercise-' + run;
+  const impact = { type: 'RouteImpact', id: run + ':0' };
+  const observations = Object.fromEntries(Object.entries({
+    road: 'blocked', vehicle: 'available', flight: 0, weather: 'watch',
+  }).map(([key,value]) => [key, { at: 1770000000, source: key, value, version: 1 }]));
+  const versions = Object.fromEntries(Object.keys(observations).map(key => [key, 2]));
+  const evaluate = async (extra = {}, phase = 'monitor') => {
+    const graph = {
+      async read(ref) {
+        if (ref.type === 'RouteImpact') return { revision: 1, properties: {
+          sequence: 0, provider: 'OSRM', transferId, phase: 'monitor', status: 'pending',
+        } };
+        if (ref.type === 'TransferLeg') return { properties: { sourceSystem: 'synthetic' } };
+        const key = ref.id.slice(run.length);
+        const evidenceDigest = createHash('sha256').update(JSON.stringify([key, observations[key], 'satisfied'])).digest('hex');
+        return { revision: 2, properties: { transferId, evidenceDigest, source: key, status: 'satisfied',
+          validUntil: '2026-03-01T00:00:00Z' } };
+      },
+      async edit(ref, rev, fields) { assert.equal(fields.status, 'archived'); },
+      async create(ref, fields) { this.saved = fields; },
+      async link(edge) { assert.equal(edge.to.id, transferId); },
+    };
+    await reg.handlers.get('EvaluateRouteImpact')({
+      impact, expectedRevision: 1, sequence: 1, phase, event: 'closure', observedAt: '2026-02-02T12:00:00Z',
+      evidence: JSON.stringify({ observations, versions, ...extra }), digest: 'b'.repeat(64),
+    }, { edit: (_, write) => write(graph) });
+    return graph.saved;
+  };
+  assert.equal((await evaluate()).response, 'hold');
+  assert.equal((await evaluate({detour:{clearance:199,radius:200,digest:'c'.repeat(64)}})).response, 'hold');
+  assert.equal((await evaluate({detour:{clearance:258,radius:200,digest:'c'.repeat(64)}})).response, 'reroute');
+  assert.equal((await evaluate({}, 'stop_requested')).response, 'confirm_stop');
+  await assert.rejects(evaluate({versions:{ ...versions, road: 1 }}), /Stale/);
+  await assert.rejects(evaluate({observations:{ ...observations, road: { ...observations.road, value:'open' } }}), /Stale/);
+
   // 8. Scenario decision adapter
   const parsed = reg.scenarioDecisions.parseDecision({ strategy: 'move', note: 'Use spare van B02' });
   assert.equal(parsed.strategy, 'move');
@@ -301,7 +338,7 @@ async function main() {
     globalThis.fetch = originalFetch;
   }
 
-  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.1.0)');
+  console.log('ALL TESTS PASSED: toc-foundry-solution (TocOperations@3.2.0)');
 }
 
 main().catch((err) => {

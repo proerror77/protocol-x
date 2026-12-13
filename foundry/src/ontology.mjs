@@ -248,9 +248,23 @@ function makeScenarioReviewAction(apiName, description, fields, requiredFields, 
   };
 }
 
+const impactParameters = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    impact: objectRefJsonSchema, expectedRevision: { type: 'integer', minimum: 1 },
+    sequence: { type: 'integer', minimum: 1 },
+    event: { type: 'string', minLength: 1, maxLength: 160 },
+    phase: { type: 'string', enum: ['monitor','review','approved','invalidated','sent','stop_requested','stopped','completed','closed'] },
+    observedAt: { type: 'string', format: 'date-time' },
+    evidence: { type: 'string', minLength: 1, maxLength: 8192 },
+    digest: snapshotSchema,
+  },
+  required: ['impact', 'expectedRevision', 'sequence', 'event', 'phase', 'observedAt', 'evidence', 'digest'],
+};
+
 export const tocOntologyDocument = {
   id: 'TocOperations',
-  version: '3.1.0',
+  version: '3.2.0',
 
   // ===========================================================================
   // R5 — Shared Properties & Value Types
@@ -519,6 +533,24 @@ export const tocOntologyDocument = {
   // R2 & R3 — ObjectTypes (17 Domain/Join + 3 ProcessLog + Scenario = 21)
   // ===========================================================================
   objectTypes: [
+    {
+      apiName: 'RouteImpact', displayName: 'Route impact and response',
+      description: 'Versioned impact of a route observation on a shuttle transfer',
+      primaryKey: 'id', titleProperty: 'event', interfaces: {},
+      properties: {
+        id: textProp('Assessment record'), transferId: textProp('Affected TransferLeg'),
+        sequence: intProp('Event order'), event: textProp('Trigger'), phase: textProp('Operational phase'),
+        status: textProp('pending, active or archived'), routeDigest: textProp('Planned geometry fingerprint'),
+        provider: textProp('Route source'), meters: intProp('Rounded driving distance, zero if unknown'),
+        seconds: intProp('Static driving time, zero if unknown'), plannedAt: dateTimeProp('Planning time', true),
+        observedAt: dateTimeProp('Assessment time'), evidence: textProp('Frozen evidence and review references', false),
+        digest: textProp('Dependency fingerprint', false), response: textProp('Required response', false),
+        severity: textProp('Severity', false), owner: textProp('Responsible desk', false),
+        reason: textProp('Evidence supporting the response', false), policy: textProp('Rule revision', false),
+        excludePrimary: boolProp('Do not use original route', false),
+        needsVerification: boolProp('Require evidence before planning', false),
+      },
+    },
     {
       apiName: 'InformationRequirement', displayName: 'Transfer information requirement',
       description: 'One time-bounded question about a transfer, with a source and a review owner',
@@ -1274,6 +1306,9 @@ export const tocOntologyDocument = {
   // R1 & R2 — LinkTypes (35 total: 32 domain/join/M2M + 3 ProcessLog)
   // ===========================================================================
   linkTypes: [
+    { apiName: 'ImpactTransfer', description: 'One transfer may have many route impact records',
+      from: { type: 'RouteImpact', name: 'transfer', cardinality: 'one' },
+      to: { type: 'TransferLeg', name: 'routeImpacts', cardinality: 'many' } },
     {
       apiName: 'RequirementTransfer', description: 'Evidence needed by a specific transfer',
       from: { type: 'InformationRequirement', name: 'transfer', cardinality: 'one' },
@@ -1502,6 +1537,8 @@ export const tocOntologyDocument = {
   // R6 — Guard & Domain Functions
   // ===========================================================================
   functionTypes: [
+    { apiName: 'EvaluateRouteImpact', description: 'Evaluate bound requirement revisions and supersede prior response',
+      edits: true, parameters: impactParameters, returns: objectRefJsonSchema },
     {
       apiName: 'CanTransitionDispatchState',
       description: 'Guard validating legal TransferLeg/Session dispatchState Machinery transitions',
@@ -1672,6 +1709,42 @@ export const tocOntologyDocument = {
   // R6 — Actions (Explicit business intent, ObjectRef params, full guards)
   // ===========================================================================
   actionTypes: [
+    {
+      apiName: 'RegisterShuttleRoute', description: 'Register a versioned route for an affected transfer',
+      parameters: { type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', minLength: 1 }, transfer: objectRefJsonSchema, routeDigest: snapshotSchema,
+          provider: { type: 'string', enum: ['OSRM','synthetic'] }, meters: { type: 'integer', minimum: 0 },
+          seconds: { type: 'integer', minimum: 0 }, plannedAt: { type: 'string', format: 'date-time' },
+        },
+        required: ['id','transfer','routeDigest','provider','meters','seconds','plannedAt'],
+      },
+      objectParameters: { transfer: 'TransferLeg' }, submissionCriteria: [],
+      rules: [
+        { op: 'createObject', object: { type: 'RouteImpact', id: input('id') }, properties: {
+          id: input('id'), transferId: inputPath('transfer','id'), routeDigest: input('routeDigest'),
+          provider: input('provider'), meters: input('meters'), seconds: input('seconds'), plannedAt: input('plannedAt'),
+          event: lit('Registered'), sequence: lit(0), phase: lit('monitor'), status: lit('pending'),
+        } },
+        { op: 'addLink', link: 'ImpactTransfer', from: { type: 'RouteImpact', id: input('id') },
+          to: { type: 'TransferLeg', id: inputPath('transfer','id') } },
+      ],
+      result: { type: 'RouteImpact', id: input('id') },
+    },
+    { apiName: 'RecordRouteImpact', description: 'Persist the response derived from current observations',
+      objectParameters: { impact: 'RouteImpact' }, submissionCriteria: [], parameters: impactParameters,
+      function: 'EvaluateRouteImpact' },
+    {
+      apiName: 'ArchiveRouteImpact', description: 'Retire a registered route after monitoring ends',
+      parameters: { type: 'object', additionalProperties: false, required: ['impact', 'expectedRevision'],
+        properties: { impact: objectRefJsonSchema, expectedRevision: { type: 'integer', minimum: 1 } } },
+      objectParameters: { impact: 'RouteImpact' }, submissionCriteria: [
+        { function: 'RefersTo', arguments: { subject: input('impact'), property: lit('phase'), actual: lit('closed') },
+          message: 'Monitoring must have ended' }],
+      rules: [{ op: 'editObject', object: input('impact'), expectedRevision: input('expectedRevision'),
+        properties: { status: lit('archived') } }],
+      result: { type: 'RouteImpact', id: inputPath('impact','id') },
+    },
     {
       apiName: 'OpenInformationRequirement', description: 'Start monitoring one question for a transfer',
       parameters: { type: 'object', additionalProperties: false,

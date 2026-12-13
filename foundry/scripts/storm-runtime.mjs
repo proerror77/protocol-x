@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 const url = new URL(process.env.DATABASE_URL);
 assert.equal(url.hostname, '127.0.0.1');
 assert.equal(url.password, 'synthetic-only');
-assert.equal(process.env.EIGOS_PG_SCHEMA, 'eigos_toc_storm');
+assert.equal(process.env.EIGOS_PG_SCHEMA, 'eigos_toc_impact');
 assert(!process.env.TOC_EDGE_BRIDGE_URL);
 const runtime = name => import(pathToFileURL(resolve('packages/runtime', name + '.ts')));
 const { loadInstallation } = await runtime('installation');
@@ -43,6 +43,7 @@ async function execute() {
     for (const item of requirements) {
       await apply('OpenInformationRequirement', { ...item, id: run + item.id, transfer }, 'open-' + item.id);
     }
+    await apply('RegisterShuttleRoute', { id: run + ':0', transfer, ...input.route }, 'register-route');
     return { release: model.release, transfer: transfer.id };
   }
   if (op === 'assess') {
@@ -61,7 +62,27 @@ async function execute() {
     }
     return { states };
   }
-  if (op === 'stage' || op === 'approve') {
+  const impactRef = n => ({ type: 'RouteImpact', id: run + ':' + n });
+  if (op === 'impact') {
+    const { sequence, ...params } = input.record;
+    await apply('RecordRouteImpact', {
+      impact: impactRef(sequence - 1), expectedRevision: 1, sequence, ...params,
+    }, 'impact-' + sequence);
+    const saved = await live.read(impactRef(sequence));
+    assert.equal(saved.properties.digest, params.digest);
+    assert.equal(saved.properties.transferId, transfer.id);
+    const { evidence, ...response } = saved.properties;
+    return response;
+  }
+  if (op === 'stage' || op === 'approve' || op === 'dispatch') {
+    const current = (await live.read(impactRef(input.sequence))).properties;
+    assert.equal(current.transferId, transfer.id);
+    assert.equal(current.status, 'active');
+    assert.equal(current.digest, input.impactDigest);
+    assert.equal(current.needsVerification, false);
+    assert.notEqual(current.response, 'hold');
+    assert(!current.excludePrimary || input.choice === 'detour');
+
     assert.deepEqual(input.dependencies.map(item => item.id).sort(), ['flight','road','vehicle','weather']);
     for (const item of input.dependencies) {
       const saved = await live.read({ type: 'InformationRequirement', id: run + item.id });
@@ -71,6 +92,7 @@ async function execute() {
       assert(Date.now() < item.until * 1000);
     }
   }
+  if (op === 'dispatch') return { checked: true };
   if (op === 'stage') {
     const draft = await scenarios.create(access, model, {
       requestId: run + digest, name: 'Synthetic shuttle ' + input.choice, description: digest,

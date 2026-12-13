@@ -40,3 +40,7 @@ em{font-style:normal;color:var(--gold)}em.ok{color:var(--sea)}
 footer{text-align:center;padding:6px 12px 12px}
 @media(max-width:1050px){main{grid-template-columns:1fr 1fr}.center{grid-column:1/-1;grid-row:1}#map{min-height:42vh}}
 @media(max-width:640px){main{display:flex;flex-direction:column;padding:8px}.center{order:-1}header{padding:12px}#runtime{margin-left:0}#start{margin-left:auto}.legend>span{width:100%}#notice{font-size:13px}}
+
+#impact {border-left:3px solid var(--sea);padding:8px 12px;background:#183344;margin-top:12px}
+#impact strong {margin:4px 0}
+#impact small {overflow-wrap:anywhere}

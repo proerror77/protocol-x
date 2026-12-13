@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "TocOperations",
-  "version": "3.1.0",
-  "digest": "f64d64ef1722ceb53bfd213941b82f49f08bddea5d3c717a5c9d53df691435e9",
+  "version": "3.2.0",
+  "digest": "b6aa73cbaa6411ba8e305285d95434a3fead3e5a7eca56dd9c65438a54d39fd6",
   "document": {
     "id": "TocOperations",
-    "version": "3.1.0",
+    "version": "3.2.0",
     "sharedProperties": [
       {
         "apiName": "eventId",
@@ -727,6 +727,168 @@
       }
     ],
     "objectTypes": [
+      {
+        "apiName": "RouteImpact",
+        "displayName": "Route impact and response",
+        "description": "Versioned impact of a route observation on a shuttle transfer",
+        "primaryKey": "id",
+        "titleProperty": "event",
+        "interfaces": {},
+        "properties": {
+          "id": {
+            "description": "Assessment record",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "transferId": {
+            "description": "Affected TransferLeg",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "sequence": {
+            "description": "Event order",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "event": {
+            "description": "Trigger",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "phase": {
+            "description": "Operational phase",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "status": {
+            "description": "pending, active or archived",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "routeDigest": {
+            "description": "Planned geometry fingerprint",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "provider": {
+            "description": "Route source",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "meters": {
+            "description": "Rounded driving distance, zero if unknown",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "seconds": {
+            "description": "Static driving time, zero if unknown",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "plannedAt": {
+            "description": "Planning time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "observedAt": {
+            "description": "Assessment time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "evidence": {
+            "description": "Frozen evidence and review references",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "digest": {
+            "description": "Dependency fingerprint",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "response": {
+            "description": "Required response",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "severity": {
+            "description": "Severity",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "owner": {
+            "description": "Responsible desk",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "reason": {
+            "description": "Evidence supporting the response",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "policy": {
+            "description": "Rule revision",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          "excludePrimary": {
+            "description": "Do not use original route",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false
+          },
+          "needsVerification": {
+            "description": "Require evidence before planning",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false
+          }
+        }
+      },
       {
         "apiName": "InformationRequirement",
         "displayName": "Transfer information requirement",
@@ -3447,6 +3609,20 @@
     ],
     "linkTypes": [
       {
+        "apiName": "ImpactTransfer",
+        "description": "One transfer may have many route impact records",
+        "from": {
+          "type": "RouteImpact",
+          "name": "transfer",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TransferLeg",
+          "name": "routeImpacts",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "RequirementTransfer",
         "description": "Evidence needed by a specific transfer",
         "from": {
@@ -3953,6 +4129,103 @@
     ],
     "functionTypes": [
       {
+        "apiName": "EvaluateRouteImpact",
+        "description": "Evaluate bound requirement revisions and supersede prior response",
+        "edits": true,
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "impact": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "monitor",
+                "review",
+                "approved",
+                "invalidated",
+                "sent",
+                "stop_requested",
+                "stopped",
+                "completed",
+                "closed"
+              ]
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "impact",
+            "expectedRevision",
+            "sequence",
+            "event",
+            "phase",
+            "observedAt",
+            "evidence",
+            "digest"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
         "apiName": "CanTransitionDispatchState",
         "description": "Guard validating legal TransferLeg/Session dispatchState Machinery transitions",
         "parameters": {
@@ -4458,6 +4731,312 @@
       }
     ],
     "actionTypes": [
+      {
+        "apiName": "RegisterShuttleRoute",
+        "description": "Register a versioned route for an affected transfer",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "transfer": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "routeDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "provider": {
+              "type": "string",
+              "enum": [
+                "OSRM",
+                "synthetic"
+              ]
+            },
+            "meters": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "seconds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "plannedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "id",
+            "transfer",
+            "routeDigest",
+            "provider",
+            "meters",
+            "seconds",
+            "plannedAt"
+          ]
+        },
+        "objectParameters": {
+          "transfer": "TransferLeg"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "RouteImpact",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "transferId": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              },
+              "routeDigest": {
+                "parameter": "routeDigest"
+              },
+              "provider": {
+                "parameter": "provider"
+              },
+              "meters": {
+                "parameter": "meters"
+              },
+              "seconds": {
+                "parameter": "seconds"
+              },
+              "plannedAt": {
+                "parameter": "plannedAt"
+              },
+              "event": {
+                "literal": "Registered"
+              },
+              "sequence": {
+                "literal": 0
+              },
+              "phase": {
+                "literal": "monitor"
+              },
+              "status": {
+                "literal": "pending"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "ImpactTransfer",
+            "from": {
+              "type": "RouteImpact",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "TransferLeg",
+              "id": {
+                "parameter": "transfer",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "RouteImpact",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "RecordRouteImpact",
+        "description": "Persist the response derived from current observations",
+        "objectParameters": {
+          "impact": "RouteImpact"
+        },
+        "submissionCriteria": [],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "impact": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "monitor",
+                "review",
+                "approved",
+                "invalidated",
+                "sent",
+                "stop_requested",
+                "stopped",
+                "completed",
+                "closed"
+              ]
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "impact",
+            "expectedRevision",
+            "sequence",
+            "event",
+            "phase",
+            "observedAt",
+            "evidence",
+            "digest"
+          ]
+        },
+        "function": "EvaluateRouteImpact"
+      },
+      {
+        "apiName": "ArchiveRouteImpact",
+        "description": "Retire a registered route after monitoring ends",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "impact",
+            "expectedRevision"
+          ],
+          "properties": {
+            "impact": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "objectParameters": {
+          "impact": "RouteImpact"
+        },
+        "submissionCriteria": [
+          {
+            "function": "RefersTo",
+            "arguments": {
+              "subject": {
+                "parameter": "impact"
+              },
+              "property": {
+                "literal": "phase"
+              },
+              "actual": {
+                "literal": "closed"
+              }
+            },
+            "message": "Monitoring must have ended"
+          }
+        ],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "impact"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "properties": {
+              "status": {
+                "literal": "archived"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "RouteImpact",
+          "id": {
+            "parameter": "impact",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
       {
         "apiName": "OpenInformationRequirement",
         "description": "Start monitoring one question for a transfer",
