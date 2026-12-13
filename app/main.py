@@ -39,6 +39,8 @@ from .store import Store, dump
 from .database import is_postgres
 from .channel_feed import ChannelWakeups
 from .agent_console import register_agent_console
+from .opensky import OpenSky
+from .route_planner import RouteInput, plan_route
 from .tak import TakSettings, register_tak, tak_projection
 from .tak_ptt import register_tak_ptt
 from .voice_archive import VoiceArchive, register_voice_archive
@@ -220,6 +222,28 @@ def create_app(db_path=None):
                 "video_enabled": settings.video_enabled, "voice_archive_enabled": voice_archive is not None,
                 "integrations": integrations(settings, tak, voice_archive)}
 
+    @app.post("/api/events/{event_id}/routes")
+    def driving_routes(event_id: str, body: RouteInput, response: Response, user=Depends(identity)):
+        if user["role"] != "dispatcher":
+            raise HTTPException(403, "仅调度员可以规划接驳路线")
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        response.headers["Cache-Control"] = "private, no-store"
+        plan = plan_route(body)
+        if getattr(app.state, "storm_enabled", False):
+            for option in plan["routes"]:
+                option["digest"] = hashlib.sha256(dump(option).encode()).hexdigest()
+        return plan
+
+    opensky = OpenSky()
+
+    @app.get("/api/events/{event_id}/opensky")
+    def flight_positions(event_id: str, response: Response, user=Depends(identity)):
+        response.headers["Cache-Control"] = "private, no-store"
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        return opensky.read(event_id)
+
     @app.get("/api/events/{event_id}/workspace")
     def workspace(event_id: str, response: Response, user=Depends(identity)):
         response.headers["Cache-Control"] = "private, no-store"
@@ -342,6 +366,17 @@ def create_app(db_path=None):
         if active_bridge is not None and active_bridge.settings.mode == "shadow" and not deduplicated:
             active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
         return receipt
+
+    terrain = ROOT / "data" / "hk-terrain"
+    cesium = ROOT / "data" / "cesium-1.130.0"
+    if terrain.is_dir():
+        app.mount("/terrain/hk", StaticFiles(directory=terrain), name="terrain-hk")
+    if (cesium / "Cesium.js").is_file():
+        app.mount("/terrain/cesium", StaticFiles(directory=cesium), name="terrain-cesium")
+
+    @app.get("/terrain/config")
+    def terrain_config():
+        return {"hk": (terrain / "index.json").is_file(), "localEngine": (cesium / "Cesium.js").is_file()}
 
     web = ROOT / "web"
     if web.is_dir():

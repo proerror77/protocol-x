@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#0B0E14">
-  <title>Golf Operations · 行动指挥中心</title>
+  <title>TOC · 共同态势</title>
   <link rel="stylesheet" href="/static/styles.css?v=cockpit-1">
   <link rel="stylesheet" href="/static/live.css?v=live-3">
   <link rel="stylesheet" href="/static/flights.css?v=flights-map-1">
@@ -18,7 +18,9 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.min.js" crossorigin=""></script>
-  <script type="module" src="/static/app.js?v=agent-1"></script>
+  <script type="module" src="/static/app.js?v=terrain-1"></script>
+  <link rel="stylesheet" href="/static/command.css">
+  <link rel="stylesheet" href="/static/terrain.css">
 </head>
 <body>
   <div class="demo-bar"><span class="demo-dot"></span><span id="environment-label">合成演练业务数据</span></div>
@@ -27,7 +29,7 @@
       <a class="brand" href="/" aria-label="行动指挥中心首页" title="Protocol X · 行动指挥中台"><span class="brand-symbol">X</span><span>PROTOCOL X<span class="brand-caption">调度指挥中台</span></span></a>
       <div class="sidebar-caption">指挥视图</div>
       <nav class="navigation" aria-label="主要导航">
-        <button class="nav-item active" data-view="overview" title="指挥大屏总览"><span class="nav-icon">◈</span><span>指挥大屏</span></button>
+        <button class="nav-item active" data-view="overview" title="指挥大屏总览"><span class="nav-icon">◈</span><span>共同态势</span></button>
         <button class="nav-item" data-view="tactical" title="全屏战术地图 (WinTAK / OTS)"><span class="nav-icon" aria-hidden="true">◎</span><span>全屏地图</span></button>
         <button class="nav-item" data-view="videos" title="多屏即时影像墙"><span class="nav-icon" aria-hidden="true">▤</span><span>多屏影像</span></button>
         <button class="nav-item" type="button" data-view="tasks" aria-label="任务看板" title="任务看板"><span class="nav-icon" aria-hidden="true">▦</span><span>任务看板</span></button>
@@ -38,7 +40,7 @@
         <button class="nav-item" data-view="receipts" title="系统执行回执"><span class="nav-icon">≡</span><span>执行回执</span></button>
         <a class="nav-item" id="storm-link" href="/static/storm.html" hidden><span class="nav-icon">◷</span><span>台风演练</span></a>
       </nav>
-      <div class="sidebar-bottom"><span class="version-tag">HK-TOC</span></div>
+      <div class="sidebar-bottom"><span class="version-tag">TOC</span></div>
     </aside>
     <div class="main-shell">
       <header class="topbar">
@@ -163,10 +165,15 @@
           <section class="tactical-workspace cockpit-center" id="tactical-workspace" aria-label="战术地图与 OpenTAKServer 图层">
             <div class="tactical-toolbar">
               <div class="tactical-toolbar-left">
-                <h2 class="tactical-title">战术态势 · HK OTS</h2>
-                <span class="tactical-ots-pill" id="tactical-ots-pill">香港 OTS · 47.238.64.250</span>
+                <h2 class="tactical-title">共同态势</h2>
+                <span class="tactical-ots-pill" id="tactical-ots-pill">等待同步</span>
               </div>
               <div class="tactical-toolbar-right">
+                <button class="tactical-btn" id="map-route" type="button">路线</button>
+                <button class="tactical-btn" id="map-3d" type="button" aria-pressed="false">3D 地形</button>
+                <button class="tactical-btn" id="map-home" type="button">香港全域</button>
+                <button class="tactical-btn" id="map-airport" type="button">机场</button>
+                <button class="tactical-btn" type="button" data-view="tactical" id="map-expand">全屏 ↗</button>
                 <div class="tactical-mode-switch" role="group" aria-label="地图模式">
                   <button type="button" class="active" data-tactical-mode="fused">融合图层</button>
                   <button type="button" data-tactical-mode="ots">原生 OTS</button>
@@ -181,9 +188,27 @@
                 <a class="tactical-btn" id="tactical-ots-open" href="https://47.238.64.250/map" target="_blank" rel="noopener">香港 OTS ↗</a>
               </div>
             </div>
+            <div class="source-strip">
+              <span id="map-observations">现场位置待同步</span>
+              <span id="map-air" aria-live="polite">OpenSky · 待读取</span>
+              <span id="map-radar">雷达待同步</span>
+            </div>
+            <div id="route-panel" hidden>
+              <div class="route-actions">
+                <button type="button" data-route="pick">重选两点</button>
+                <button type="button" data-route="follow" disabled>跟随任务</button>
+                <button type="button" data-route="example">机场 → 尖沙咀</button>
+                <button type="button" data-route="impact" hidden>进入影响评估演练</button>
+                <button type="button" data-route="retry">重算</button>
+                <button type="button" data-route="close" aria-label="清除路线">×</button>
+              </div>
+              <select aria-label="切换路线" hidden></select>
+              <output aria-live="polite"></output><small></small>
+            </div>
             <div class="tactical-stage" id="tactical-stage">
               <div class="tactical-canvas-wrap">
                 <div class="tactical-map-canvas" id="tactical-map-canvas"></div>
+                <div class="terrain-host" id="terrain-host" hidden></div>
                 <iframe class="tactical-ots-frame" id="tactical-ots-frame" title="OpenTAKServer 原生态势地图" hidden
                         referrerpolicy="origin"
                         sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
@@ -212,6 +237,10 @@
                 </div>
               </aside>
             </div>
+            <div class="map-inspector">
+              <div><strong id="map-task">任务定位</strong><p id="map-evidence">选择任务查看位置依据</p></div>
+              <button type="button" class="tactical-btn" id="map-check" disabled>起草核实请求</button>
+            </div>
           </section>
           <div class="secondary-column cockpit-right">
             <div class="cockpit-tabs" id="cockpit-right-tabs" role="tablist" aria-label="中台调度与通联切换">
@@ -221,7 +250,7 @@
               <button type="button" data-right-tab="receipts" role="tab" aria-selected="false">回执</button>
             </div>
             <section class="panel agent-panel" data-panel="agent">
-              <div class="panel-header"><div><h2>Ontology 调度 Agent</h2></div><span class="amber-tag">可执行计划</span></div>
+              <div class="panel-header"><div><h2>Ontology 调度 Agent</h2></div><span class="amber-tag">待人工确认</span></div>
               <div class="ontology-strip" id="ontology-strip"></div>
               <div class="agent-thread" id="agent-thread" aria-live="polite"></div>
               <div class="agent-quick-prompts" id="agent-quick-prompts"></div>
@@ -239,7 +268,7 @@
             <section class="panel integrations-panel" data-panel="integrations"><div class="panel-header"><div><h2>中台接入状态</h2></div></div><div id="integration-list" class="integration-list"></div><p class="input-note integration-note">香港节点：47.238.64.250（OTS :443/:8089/:8443 · LiveKit :9443）</p></section>
           </div>
         </div>
-        <footer class="workspace-footer"><div><span class="footer-dot"></span><span id="ontology-context">正在加载 Ontology Binding…</span></div><span>香港 OTS 47.238.64.250 · 业务状态 ≠ 现场事实</span></footer>
+        <footer class="workspace-footer"><div><span class="footer-dot"></span><span id="ontology-context">正在加载 Ontology Binding…</span></div><span>系统回执与现场确认分开记录</span></footer>
       </main>
     </div>
   </div>
