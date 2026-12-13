@@ -1,0 +1,26 @@
+.terrain-host,.terrain-globe {position:absolute;inset:0;overflow:hidden;background:#102332}
+.terrain-host {z-index:1001;isolation:isolate;font:13px/1.5 system-ui,sans-serif;color:#f2f8fa}
+.terrain-host[hidden],.terrain-info canvas[hidden] {display:none}
+.terrain-tools,.terrain-info {position:absolute;z-index:2;left:12px;display:flex;gap:4px;max-width:calc(100% - 24px);padding:5px;background:rgba(9,24,36,.93);border:1px solid #496272;border-radius:8px;box-shadow:0 4px 16px #0004}
+.terrain-tools {top:12px;flex-wrap:wrap}
+.terrain-tools button {font:inherit;border:1px solid transparent;padding:5px 8px;background:#203849;color:#eef7fb;border-radius:5px;cursor:pointer}
+.terrain-tools button[aria-pressed=true],.terrain-tools button:hover {color:#082129;background:#8ce4d8}
+.terrain-info {bottom:38px;flex-direction:column;pointer-events:none;padding:9px 13px}
+.terrain-info strong {font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.terrain-info small {color:#c4d7e2;font-size:11px}
+.terrain-info small:empty {display:none}
+.terrain-info [data-info=warning] {color:#ffd188}
+.terrain-info canvas {width:240px;max-width:100%;height:54px}
+.terrain-enabled .tactical-hud-bottom {display:none}
+.terrain-enabled #tactical-drop-point,.terrain-enabled .tactical-basemaps {display:none}
+#map-3d[aria-pressed=true] {background:var(--accent);color:var(--bg)}
+@media(max-width:720px){.terrain-tools button{font-size:11px;padding:4px 6px}.terrain-tools,.terrain-info{left:6px;max-width:calc(100% - 12px)}}
+#route-panel {padding:8px 12px;background:#112c38;font-size:13px}
+#route-panel output {color:#9af1de;display:inline-block;margin-right:8px}
+#route-panel small {color:#c0d5df}
+#route-panel select {font-size:12px;max-width:170px;margin-right:10px}
+.route-actions {display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px}
+.route-actions button {background:#193848;color:#f0f8ff;border:1px solid #416174;border-radius:4px;padding:4px 9px;font-size:12px;cursor:pointer}
+.route-actions button:disabled {opacity:.5}
+.route-actions button:last-child {margin-left:auto}
+.tactical-workspace:has(#route-panel:not([hidden])) {grid-template-rows:auto auto auto minmax(0,1fr)}

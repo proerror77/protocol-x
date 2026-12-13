@@ -1,3 +1,4 @@
+import { routePlanner } from './route-planner.js';
 import { taskLocations } from './live.js?v=flights-map-1';
 
 const DEFAULT_CENTER = [22.365, 114.08];
@@ -235,6 +236,9 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   let weatherRadarLayer = null;
   let weatherRadarTimestamp = 0;
   let mode = 'fused';
+  let terrain, terrainRequest, radarUrl;
+  const terrainHost = root.querySelector('#terrain-host');
+  const toggleTerrain = root.querySelector('#map-3d');
   let dropMode = false;
   let pendingLatLng = null;
   let mapState = null;
@@ -262,6 +266,34 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     zones: { label: '场地与机场参考围栏', color: '#a78bfa', visible: true, group: null, count: BUILTIN_ZONES.features.length },
   };
   const customLayers = new Map();
+  let routeGroup;
+  const routePanel = root.querySelector('#route-panel');
+  const planner = routePlanner({
+    panel: routePanel, api, context,
+    change() {
+      routeGroup?.clearLayers();
+      const { origin, destination, line } = planner.geometry;
+      if (routeGroup) {
+        if (line) window.L.polyline(line, { weight: 5, color: '#57e2cc', interactive: false }).addTo(routeGroup);
+        for (const [point, label] of [[origin,'A'],[destination,'B']]) {
+          if (point) window.L.circleMarker(point, { color: '#ffcb88', radius: 6, interactive: false })
+            .addTo(routeGroup).bindTooltip(label, { permanent: true });
+        }
+        map.invalidateSize();
+      }
+      terrain?.setRoute(planner.geometry);
+    },
+    fit(line) {
+      map?.fitBounds(line, {padding: [35,35], animate:false});
+      terrain?.fit(line);
+    },
+  });
+  field('route').onclick = () => {
+    setMode('fused');
+    if (dropMode) dropPointBtn.click();
+    if (routePanel.hidden) { planner.start(); inspect(); }
+    else planner.reset();
+  };
 
   function setToast(msg) {
     toast.textContent = msg || '';
@@ -280,6 +312,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       zoomControl: true,
       preferCanvas: true,
     });
+    routeGroup = L.layerGroup().addTo(map);
     setBasemap(activeBasemapKey);
     for (const key of Object.keys(overlayGroups)) {
       const group = overlayGroups[key];
@@ -296,7 +329,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       telemetry.textContent = `LAT ${c.lat.toFixed(5)}  LON ${c.lng.toFixed(5)}  Z${map.getZoom()}`;
     });
     map.on('click', (e) => {
-      if (!dropMode) return;
+      if (planner.pick([e.latlng.lat, e.latlng.lng]) || !dropMode) return;
       pendingLatLng = e.latlng;
       pointCoords.textContent = `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}`;
       pointTitle.value = '';
@@ -391,7 +424,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       const latest = data?.radar?.past?.[data.radar.past.length - 1];
       if (!latest?.path) return;
       radarTime = Number(latest.time);
-      const radarUrl = `${data.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
+      radarUrl = `${data.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
       if (weatherRadarLayer && overlayGroups.weather.group) {
         overlayGroups.weather.group.removeLayer(weatherRadarLayer);
       }
@@ -502,6 +535,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     if (uid !== undefined) preferredUid = uid;
     const link = links.find(item => item.uid === preferredUid) || links[0];
     const point = link && mapState?.entities.find(item => item.uid === link.uid && item.layer === 'friendly_pli');
+    field('route').hidden = context().role !== 'dispatcher';
+    planner.observe(point && valid(point) ? point : null);
     field('task').textContent = task ? task.title : '任务定位';
     field('check').disabled = !task;
     field('evidence').textContent = !task ? '选择任务查看位置依据'
@@ -510,8 +545,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       : !valid(point) ? `${link.label} · 位置已过期或时间无效`
       : `${link.label} · TAK 定位于 ${new Date(point.time).toLocaleString('zh-CN')}`;
     if (uid && point && valid(point) && map) {
-      setMode('fused');
-      map.setView([point.latitude, point.longitude], 15);
+      if (terrain) terrain.focus(point.latitude, point.longitude, 15);
+      else { setMode('fused'); map.setView([point.latitude, point.longitude], 15); }
     }
   }
 
@@ -537,6 +572,28 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     field('air').classList.toggle('fresh', flightEntities.length > 0);
     inspect();
     const items = [...current, ...(mapState?.outbound || []), ...localPoints];
+    if (terrain) {
+      const markers = items.filter(item => item.source !== 'outbound_cot'
+        && overlayGroups[item.layer === 'alerts' ? 'geochat' : item.layer]?.visible)
+        .map(item => ({ ...item, color: overlayGroups[item.layer]?.color || '#ffcb88' }));
+      if (overlayGroups.flights.visible) markers.push(...flightEntities);
+      const routes = [];
+      function addGeometry(g, color) {
+        if (!g) return;
+        if (g.type === 'FeatureCollection') g.features.forEach(f => addGeometry(f.geometry, color));
+        if (g.type === 'Feature') addGeometry(g.geometry, color);
+        if (g.type === 'LineString' || g.type === 'Polygon') {
+          const line = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates;
+          routes.push({ color, positions: line.map(([lon,lat]) => [lat,lon]) });
+        }
+        if (g.type === 'Point') markers.push({ callsign: '标点', longitude: g.coordinates[0], latitude: g.coordinates[1], color });
+      }
+      if (overlayGroups.zones.visible) addGeometry(BUILTIN_ZONES, '#d2b5ff');
+      for (const {visible,meta} of customLayers.values()) {
+        if (visible && meta.kind !== 'xyz') addGeometry(meta.geojson, meta.color);
+      }
+      terrain.update({ items: markers, routes, radarUrl: radarTime && overlayGroups.weather.visible ? radarUrl : '' });
+    }
     const next = JSON.stringify([items, flightEntities]);
     if (signature === next) return;
     signature = next;
@@ -545,8 +602,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   }
 
   setInterval(() => { if (visible && !document.hidden) paint(); }, 1000);
-  field('home').onclick = () => map?.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
-  field('airport').onclick = () => map?.setView([22.31, 113.92], 13);
+  field('home').onclick = () => terrain ? terrain.focus(...DEFAULT_CENTER, DEFAULT_ZOOM) : map?.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
+  field('airport').onclick = () => terrain ? terrain.focus(22.31,113.92,13) : map?.setView([22.31, 113.92], 13);
 
   function renderEntities(items) {
     for (const key of ['friendly_pli', 'markers', 'geochat', 'outbound']) {
@@ -591,7 +648,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       meta.textContent = item.observed ? `OpenSky · ${clock(item.observed)}` : `${item.latitude.toFixed(3)}, ${item.longitude.toFixed(3)}`;
       btn.append(title, meta);
       btn.addEventListener('click', () => {
-        if (map) map.flyTo([item.latitude, item.longitude], Math.max(map.getZoom(), 15), { duration: 0.45 });
+        if (terrain) terrain.focus(item.latitude, item.longitude, 15);
+        else if (map) map.flyTo([item.latitude, item.longitude], Math.max(map.getZoom(), 15), { duration: 0.45 });
       });
       entityList.append(btn);
     }
@@ -688,6 +746,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
         zoomBtn.className = 'tactical-mini-btn';
         zoomBtn.textContent = '定位';
         zoomBtn.addEventListener('click', () => {
+          closeTerrain(false);
           if (map && entry.layer?.getBounds) {
             const bounds = entry.layer.getBounds();
             if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28], maxZoom: 16 });
@@ -737,7 +796,55 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     }
   }
 
+  function closeTerrain(restore = true) {
+    if (!terrainRequest) return;
+    let view;
+    if (restore && terrain) view = terrain.view();
+    terrainRequest.abort();
+    terrainRequest = terrain = null;
+    terrainHost.hidden = true;
+    root.classList.remove('terrain-enabled');
+    toggleTerrain.textContent = '3D 地形';
+    toggleTerrain.setAttribute('aria-pressed', 'false');
+    if (map && view) map.setView(view.center, view.zoom, { animate: false });
+  }
+
+  toggleTerrain.onclick = async () => {
+    if (terrainRequest) { closeTerrain(); return; }
+    setMode('fused');
+    if (dropMode) dropPointBtn.click();
+    const request = new AbortController();
+    terrainRequest = request;
+    terrainHost.hidden = false;
+    terrainHost.textContent = '正在加载三维地形…';
+    root.classList.add('terrain-enabled');
+    toggleTerrain.textContent = '返回 2D';
+    toggleTerrain.setAttribute('aria-pressed', 'true');
+    function failed() {
+      if (request.signal.aborted) return;
+      closeTerrain(false);
+      setToast('三维地图加载失败，已返回二维地图。请检查网络及 WebGL 2 支持。');
+    }
+    try {
+      const { openTerrain } = await import('./terrain.js');
+      if (request.signal.aborted) return;
+      const c = map?.getCenter();
+      const layer = await openTerrain(terrainHost, {
+        center: c ? [c.lat,c.lng] : DEFAULT_CENTER, zoom: map?.getZoom() || DEFAULT_ZOOM,
+        onPick: planner.pick, signal: request.signal, onError: () => queueMicrotask(failed),
+      });
+      if (request.signal.aborted) return;
+      terrain = layer;
+      terrain.setRoute(planner.geometry);
+      paint();
+    } catch (err) {
+      if (!request.signal.aborted) console.error('Terrain unavailable', err);
+      failed();
+    }
+  };
+
   function setMode(nextMode) {
+    if (nextMode === 'ots') { closeTerrain(); planner.reset(); }
     mode = nextMode;
     modeButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.tacticalMode === mode));
     const showOts = mode === 'ots';
@@ -749,6 +856,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   }
 
   function reset() {
+    closeTerrain(false);
+    planner.reset();
     generation++;
     loading = airPending = false;
     mapState = air = null;
@@ -807,7 +916,10 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     }
   }
 
-  modeButtons.forEach((btn) => btn.addEventListener('click', () => setMode(btn.dataset.tacticalMode)));
+  modeButtons.forEach((btn) => btn.addEventListener('click', () => {
+    closeTerrain();
+    setMode(btn.dataset.tacticalMode);
+  }));
 
   toggleLayersBtn?.addEventListener('click', () => {
     const collapsed = stage.classList.toggle('layers-collapsed');
@@ -816,6 +928,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   });
 
   dropPointBtn?.addEventListener('click', () => {
+    if (!dropMode) planner.reset();
     dropMode = !dropMode;
     dropPointBtn.classList.toggle('active', dropMode);
     canvas.classList.toggle('drop-mode', dropMode);
@@ -960,6 +1073,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   function setVisible(nextVisible, { collapseLayers = false } = {}) {
     visible = Boolean(nextVisible);
     root.hidden = !visible;
+    if (!visible) { closeTerrain(); planner.reset(); }
     if (visible) {
       if (collapseLayers) setMode('fused');
       stage.classList.toggle('layers-collapsed', Boolean(collapseLayers));
@@ -970,5 +1084,16 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     }
   }
 
-  return { refresh, setVisible, inspect, reset };
+  async function preview(focus) {
+    if (!visible || terrainRequest) return;
+    await toggleTerrain.onclick();
+    if (!terrain) return;
+    if (focus === 'peak') {
+      terrainHost.querySelector('[data-tool=peak]').click();
+      terrainHost.querySelector('[data-tool=contours]').click();
+    } else if (focus === 'airport' && context().role === 'dispatcher') {
+      routePanel.querySelector('[data-route=example]').click();
+    }
+  }
+  return { refresh, setVisible, inspect, reset, preview };
 }

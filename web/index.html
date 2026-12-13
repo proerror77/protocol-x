@@ -18,8 +18,9 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.min.js" crossorigin=""></script>
-  <script type="module" src="/static/app.js?v=situational-2"></script>
+  <script type="module" src="/static/app.js?v=terrain-1"></script>
   <link rel="stylesheet" href="/static/command.css">
+  <link rel="stylesheet" href="/static/terrain.css">
 </head>
 <body>
   <div class="demo-bar"><span class="demo-dot"></span><span id="environment-label">合成演练业务数据</span></div>
@@ -167,6 +168,8 @@
                 <span class="tactical-ots-pill" id="tactical-ots-pill">等待同步</span>
               </div>
               <div class="tactical-toolbar-right">
+                <button class="tactical-btn" id="map-route" type="button">路线</button>
+                <button class="tactical-btn" id="map-3d" type="button" aria-pressed="false">3D 地形</button>
                 <button class="tactical-btn" id="map-home" type="button">香港全域</button>
                 <button class="tactical-btn" id="map-airport" type="button">机场</button>
                 <button class="tactical-btn" type="button" data-view="tactical" id="map-expand">全屏 ↗</button>
@@ -189,9 +192,21 @@
               <span id="map-air" aria-live="polite">OpenSky · 待读取</span>
               <span id="map-radar">雷达待同步</span>
             </div>
+            <div id="route-panel" hidden>
+              <div class="route-actions">
+                <button type="button" data-route="pick">重选两点</button>
+                <button type="button" data-route="follow" disabled>跟随任务</button>
+                <button type="button" data-route="example">机场 → 尖沙咀</button>
+                <button type="button" data-route="retry">重算</button>
+                <button type="button" data-route="close" aria-label="清除路线">×</button>
+              </div>
+              <select aria-label="切换路线" hidden></select>
+              <output aria-live="polite"></output><small></small>
+            </div>
             <div class="tactical-stage" id="tactical-stage">
               <div class="tactical-canvas-wrap">
                 <div class="tactical-map-canvas" id="tactical-map-canvas"></div>
+                <div class="terrain-host" id="terrain-host" hidden></div>
                 <iframe class="tactical-ots-frame" id="tactical-ots-frame" title="OpenTAKServer 原生态势地图" hidden
                         referrerpolicy="origin"
                         sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
