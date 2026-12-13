@@ -67,11 +67,13 @@ def query(kind, **filters):
     args = dict(type=kind, limit=50, select=fields, **filters)
     if kind == 'RouteImpact':
         args.update(orderBy=[dict(property='plannedAt',direction='desc')])
+    if kind == 'TakObservation':
+        args.update(limit=100, orderBy=[dict(property='observedAt',direction='desc')])
     if kind == 'ChannelMessage':
         args.update(limit=100, orderBy=[dict(property='sentAt', direction='desc')])
     data = read(GATEWAY + '/ontology/query', os.environ['EIGOS_DEV_TOKEN'],
                 {'ontology': 'TocOperations', 'query': args})
-    if data.get('cursor') and kind not in ('ChannelMessage','RouteImpact'):
+    if data.get('cursor') and kind not in ('ChannelMessage','RouteImpact','TakObservation'):
         raise ValueError('Exercise capacity exceeded')
     return [dict(id=obj['ref']['id'], revision=obj['revision'],
                  **{key: obj['properties'][key] for key in fields if key in obj['properties']})
@@ -206,13 +208,37 @@ def create_app():
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 return {'state':'unavailable'}
 
+    from . import weather
+    weather.register(app)
     sky = OpenSky()
 
     @app.get('/api/opensky')
     def aircraft():
+        if MACHINERY and os.environ.get('TOC_DEMO_AIR')=='1' and not sky.event:
+            # Explicit fixtures, never a substitution when a real provider fails.
+            now=int(datetime.now(timezone.utc).timestamp())
+            points=[(22.389,113.956,4200,50),(22.257,114.061,2600,104),
+                    (22.367,114.155,3200,265),(22.285,113.916,850,315)]
+            return dict(status='synthetic',snapshot=now,retry_in=180,aircraft=[
+                dict(uid=f'training-{i}',callsign=f'演练 {i:02d}',synthetic=True,latitude=lat,longitude=lon,
+                     heading=direction,geometric_altitude=meters,ground=False,observed=now,expires=now+210)
+                for i,(lat,lon,meters,direction) in enumerate(points,1)])
         return sky.read(EVENT)
 
-    app.get('/api/tak')(tak_feed)
+    @app.get('/api/map-config')
+    def map_config():
+        # Browser-restricted Embed key only. Never expose the server-side Google Routes key.
+        return dict(googleBrowserKey=os.getenv('TOC_GOOGLE_EMBED_KEY') or None, cotExercise=MACHINERY)
+
+    if MACHINERY:
+        from . import cot_drill
+        cot_drill.register(app,query,read,GATEWAY)
+
+    @app.get('/api/tak')
+    def tak():
+        live=tak_feed()
+        return cot_drill.feed() if MACHINERY and live['state']=='disabled' else live
+
     app.post('/api/route')(plan)
 
     @app.get('/')

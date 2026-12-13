@@ -9,6 +9,9 @@
 <script defer src="/lib/leaflet.js"></script>
 <script type="module" src="/ui/command.js"></script>
 <link rel="stylesheet" href="/ui/command.css">
+<link rel="stylesheet" href="/ui/scenario.css">
+<link rel="stylesheet" href="/ui/maps.css">
+<link rel="stylesheet" href="/ui/layers.css">
 </head>
 <body>
 <header>
@@ -16,6 +19,7 @@
   <strong>香港接驳</strong><span class="flag">隔离演练</span>
   <button id="team" hidden>人员通信</button>
   <button id="routeStatus" hidden>路线审阅</button>
+  <button id="layerBadge" hidden aria-label="管理地图叠加图层" aria-expanded="false">地图图层</button>
   <div class="status"><span id="health" role="status">同步中</span><time id="clock"></time></div>
   <button id="sync" title="刷新数据" aria-label="刷新数据">↻</button>
 </header>
@@ -24,6 +28,11 @@
     <div class="bar"><b id="connection">演练频道</b><button id="collapse" aria-label="收起人员">×</button></div>
     <small id="version"></small><strong id="handoffState"></strong>
     <div id="roster"></div>
+    <div id="positionTools" hidden>
+      <button id="locatePeer" title="在地图上定位所选人员">定位人员</button>
+      <button id="replayCot" title="生成有时效的合成 CoT 观测">载入演练点</button>
+    </div>
+    <small id="cotState" role="status" hidden></small>
     <div class="bar"><b id="contact"></b><a id="fieldLink" target="_blank" rel="noopener" hidden>打开现场端 ↗</a></div>
     <p id="handoffNote"></p><div id="handoff"></div>
     <form id="fieldReport" hidden>
@@ -37,6 +46,7 @@
     <div class="bar"><button id="listen">接听</button><button id="talk" disabled>按住对讲</button></div>
     <small id="audioState">本机演练 · 语音未连接</small>
   </section>
+  <section id="layerDock" aria-label="地图图层管理" hidden></section>
   <section id="flat" aria-label="二维地图"></section>
   <section id="globe" class="terrain-host" aria-label="三维地图" hidden></section>
   <small id="mapLoading" hidden>正在加载三维地形 · 当前显示二维</small>

@@ -8,6 +8,8 @@ from typing import Literal
 
 from app.travel_actions import NoRedirect
 
+MODEL='deepseek/deepseek-v4-flash'
+
 PROMPT = """仅分析一组合成接驳时间方案。travel 是预计行驶分钟，margin 是基于已核实历史的保守延误分钟。
 extra 是额外集合时间，spare 是已扣除历史延误后的到达余量。unverified 是未核实信息数量。
 禁止选 spare 小于零的方案。如均不可用请选 HOLD。比较迟到风险和集合时间，指出需要人工核实的事项。
@@ -35,7 +37,7 @@ def summary(plan):
 
 def analyze(plan):
     metrics=summary(plan)
-    model='deepseek/deepseek-v4-flash'
+    model=MODEL
     if os.environ.get('TOC_SYNTHETIC_ADVISORY')!='1' or not os.environ.get('TOC_MODEL_KEY'):
         raise ValueError('Model unavailable')
     body=dict(model=model,max_tokens=1800,stream=False,response_format={'type':'json_object'},

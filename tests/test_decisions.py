@@ -64,7 +64,7 @@ def test_analysis_is_advisory_and_wrong_actor_cannot_report(monkeypatch):
         ops.append(op)
         return plan()
     monkeypatch.setattr(decisions,'adapter',invoke)
-    monkeypatch.setattr(decisions.advisory,'analyze',lambda _:dict(pick='A'))
+    monkeypatch.setattr(decisions.managed,'analyze',lambda _:dict(pick='A'))
     monkeypatch.setattr(decisions,'agent_record',lambda read,**kwargs:dict(plan=plan(),advice={'pick':'A'}))
     decisions.register(app,None,lambda _:({'driverId':'driver-02','revision':11},))
     client=TestClient(app)

@@ -134,7 +134,34 @@ python scripts/check_command.py --machinery
 
 - 地图左侧「研判」可输入就绪、最晚到达和额外集合时间，单位为分钟。选择「规则比较」只使用本机数据。方案仅调整时间，使用同一路网估时，不含实时拥堵。与地图中的途经点改线审批相互独立。
 - 「模型研判」需先获准使用既有服务，再由服务端设置 TOC_SYNTHETIC_ADVISORY=1 与 TOC_MODEL_KEY。适配器只连接本机 8317 已配置的 deepseek/deepseek-v4-flash。外发内容限定为固定说明、预计行驶时间、历史延误预留、未核实信息数量、两项方案各自的额外等候和剩余时间。不发送人员、位置、任务标识、聊天内容或自由输入。模型没有工具，不能批准、调度或直接写入业务对象。无有效模型响应时只显示规则结论。
-- 每次比较将受控工具结果关联到原 MDN Agents 会话，读回配对事件并校验签名。模型调用由 TOC 适配器完成。Agent OS 保存会话证据，未开启自主模型执行循环。浏览器仅将该事件 ID 存入当前标签页会话存储。关闭临时 Agents 进程可能失去历史证据，缺少证据将阻止批准。
+- 每次比较将受控工具结果关联到原 MDN Agents 会话，读回配对事件并校验签名。由 MDN Agents 隔离执行会话发起研判，TOC 适配器限制外发字段并回读原会话证据。浏览器仅将该事件 ID 存入当前标签页会话存储。关闭临时 Agents 进程可能失去历史证据，缺少证据将阻止批准。
 - 两项选择默认均未选中。不可行、过期、换人、任务版本或关键证据变化均阻止批准。值班员必须选中具体快照，输入理由并确认。只有本机演练任务会变更，原路线需要按新版本重新审阅。
 - 已批准的演练任务由当前接单人在「人员通信 → 打开现场端」提交合成耗时，指挥席在「研判」明确复核后，到「复盘」查看时间偏差、结论及可用的原始研判证据。旧回报不推进新任务，报告耗时不代替任务完成确认。
 - 运行 `python3 scripts/check_decision_desk.py` 检查双快照、会话回读和不执行约束。加 --model 会调用上述外部模型，仅在获得授权时启用。两种检查均不会点击批准。
+
+## 地图叠加与人员交互
+
+打开地图「图层」或顶部图层计数。左侧面板覆盖人员列表，右侧任务或研判保持原上下文。街道和卫星影像二选一，卫星视图可叠加道路注记。人员、站点、线路、气象、航空和已获授权的雷达各自开关、调整不透明度。二维和三维共用设置，只在浏览器保存显示偏好。历史事件不携带当前图层。公开底图与雷达瓦片按视区请求。受限场地应先配置内网图源。
+
+- 香港天文台温度及过去一小时雨量按站点匹配。圆点代表实测站，不推断无人覆盖区域。点选查看具体时间。数据来自[香港天文台](https://www.hko.gov.hk/tc/cis/stn.htm)及[开放数据](https://data.gov.hk/en-data/dataset/hk-hko-rss-rainfall-in-the-past-hour)。
+- 仅当安装具备相应用途许可时启用 TOC_RAINVIEWER=1 或 OPS_OPENSKY_EVENT_ID=hk-exercise。见 [RainViewer API](https://www.rainviewer.com/api.html) 与 [OpenSky 使用条款](https://opensky-network.org/about/terms-of-use)。TOC_DEMO_AIR=1 在未设置 OpenSky 活动时显示明确标记的静态飞机演练点，真实接口失败不切换到演练点。
+- 在「现场」载入演练人员。三条固定 CoT 通过 Protocol X 解析、核对身份、记录并从 Foundry 读回，有效期 15 分钟。演练不会连接真机或向 TAK 发送内容。点呼号切到对应会话，人员面板可反向定位。地图点击不能充当发消息或交接确认。仅关联最近 100 条观测，过期和冲突位置不显示。
+- 三维地图右下使用箭头、俯仰、旋转拖动及朝北复位。Google Maps 路线链接只在点击后携带起终点和可选途经点。可选 TOC_GOOGLE_EMBED_KEY 必须是受来源和 Maps Embed API 限制的浏览器密钥，禁止填写后台 Routes 密钥。Google 为独立参考视图，不叠加内部人员数据。
+
+## 同源构建与原生研判
+
+在 Web 分支仓库执行以下命令。输出须为新目录。两个 Git 提交用临时树组合，不更新任何分支。stack.json 记录 Web、Solution、Foundry 和 Agents 的精确来源。包含 Web 服务、领域包、入口及测试。已安装的数据库、引擎、地形和模型服务仍需各自部署。
+
+```sh
+python3.12 scripts/toc_stack.py assemble --output /path/to/new-candidate
+cd /path/to/new-candidate
+# 按前述说明将当前专用安装的 data/workshop、data/package、data/livekit、data/route-evaluation.json 挂载到 data/。
+# 由环境提供原有隔离配置和凭据。TOC_AGENTS_HOME 指向包含 site-manifest.json、config 与 bin/mdn-agents-api 的安装目录。
+python3.12 scripts/toc_stack.py doctor
+```
+
+在新候选目录使用 gateway、worker、web 子命令分别启动本机进程，不得同时运行两个扫描 Worker。已安装的活动包不能直接替换。doctor 读取已运行的网关、Agents 和指挥席，并验证发布版本、订阅及心跳。
+
+研判支持中文接驳时间输入、相对修改和基于已读回证据的追问。默认快捷方案和回车走本机规则。「Agent 对话」开启时，新比较使用原生 MDN Agents Session Loop。每次在临时目录启动与证据服务同版本的独立执行进程，使用独立的一次性本机凭据，仅处理一个无工具任务。通过本机回调校验 Session 输入，外部模型始终只接收明确筛选的数值字段。完成后核对 job、版本、llm.response 和 agent.final，再把结果绑定到原 Machinery 会话。短期执行进程结束后仅保留签名回执，不能充当长期推理 Worker。没有模型结果时只显示规则结论，审批仍需用户另行选择与确认。
+
+浏览器复验使用 scripts/check_interactions.py 和 scripts/check_map_layers.py。后者需要有效演练定位、气象观测和合成航空图层，前者主动刷新一次演练定位。脚本不点击批准或发出任务。

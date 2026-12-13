@@ -50,9 +50,11 @@ function draw() {
     const unread=count-(seen.get(id)??0);
     row.append(put('b',call(id)),put('span',id===old?'当前执行':id===next?'等待交接':'候选 · 待核实'));
     if(unread>0) row.append(put('i',unread));
+    row.dataset.personId=id;
     row.onclick=()=>select(id);
     $('roster').append(row);
   }
+  $('locatePeer').textContent='定位 '+call(peer);
   $('contact').textContent=desk?call(peer):call(actor)+'  /  指挥席';
   $('fieldLink').hidden=!desk;
   $('fieldLink').href='/?operator='+encodeURIComponent(peer);
@@ -156,6 +158,46 @@ $('team').onclick=$('collapse').onclick=()=>{
   $('command').hidden=!$('command').hidden;
   voice.change(peer);
 };
+const compact=matchMedia('(max-width:1149px)');
+compact.addEventListener('change',()=>{
+  if(!desk)return;
+  $('command').hidden=compact.matches;
+  if(compact.matches)voice.change(peer);
+});
+window.addEventListener('toc-layers',({detail})=>{
+  if(detail.show)voice.change(peer);
+  $('command').setAttribute('aria-hidden',String(detail.show));
+});
+window.addEventListener('toc-contact',event=>{
+  const id=event.detail?.personId;
+  if(!live || !desk || busy || document.body.classList.contains('reviewing') ||
+     !Object.hasOwn(live.people,id) || live.people[id].suspended) return;
+  $('command').hidden=false;
+  select(id);
+  if(!compact.matches)$('compose').focus({preventScroll:true});
+});
+$('locatePeer').onclick=()=>{
+  if(!desk||!live||!peer)return;
+  if(innerWidth<1150)$('command').hidden=true;
+  window.dispatchEvent(new CustomEvent('toc-locate',{detail:{personId:peer}}));
+};
+$('replayCot').onclick=async()=>{
+  if(!desk||!live||busy||document.body.classList.contains('reviewing'))return;
+  const status=$('cotState');
+  status.hidden=false;
+  status.textContent='正在核实 CoT 绑定…';
+  $('replayCot').disabled=true;
+  try {
+    const r=await fetch('/api/drill-cot',{method:'POST',headers:{'X-Toc-Drill':'synthetic'},
+      signal:AbortSignal.timeout(20000)});
+    if(!r.ok) throw Error();
+    const data=await r.json();
+    status.textContent='CoT 合成演练 · '+data.count+' 条 · '+
+      new Date(data.staleAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Hong_Kong'})+' 到期';
+    window.dispatchEvent(new Event('taskchange'));
+  } catch {status.textContent='观测写入未确认，请刷新现场页核实。';}
+  finally {$('replayCot').disabled=false;}
+};
 window.addEventListener('showoperators',()=>{
   if(!live || !desk) return;
   $('command').hidden=false;
@@ -169,6 +211,9 @@ if(!desk) {
   $('connection').textContent='现场演练';
 } else {
   await import('./desk.js');
+  fetch('/api/map-config').then(r=>r.json()).then(config=>{
+    $('positionTools').hidden=!config.cotExercise;
+  }).catch(()=>{});
 }
 if(['8457','8458'].includes(location.port)) {
   setInterval(refresh,1800);

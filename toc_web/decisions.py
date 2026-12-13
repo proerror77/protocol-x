@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import advisory
+from . import managed
 from .command import DESK, ORIGIN, TASK, lock, require
 
 analysis_lock=Lock()
@@ -129,8 +129,8 @@ def register(app,read,state):
             advice=None
             if body.model:
                 try:
-                    advice=advisory.analyze(plan)
-                except (ValueError,KeyError,IndexError,TypeError,OSError):
+                    advice=managed.analyze(plan)
+                except (ValueError,KeyError,IndexError,TypeError,OSError,subprocess.SubprocessError):
                     pass
             require(state(DESK)[0]['revision']==body.revision,'任务已变化，丢弃旧分析')
             return evidence(record=dict(plan=plan,advice=advice,requested=body.model))

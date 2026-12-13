@@ -21,6 +21,8 @@ with sync_playwright() as p:
     result=response.value.json()
     if live:
         assert result['advice']['pick'] in ('A','B','HOLD')
+        trace=result['advice']['managed']
+        assert trace['worker']=='toc-advisory' and trace['final'] and trace['session'] and trace['job']
     assert len({item['snapshot'] for item in result['plan']['options']})==2
     assert result['agentEvent']!=result['evidenceId']
     expect(page.locator('.choices button')).to_have_count(2)
@@ -28,6 +30,10 @@ with sync_playwright() as p:
     page.reload(wait_until='domcontentloaded')
     page.locator('#scenarioTab').click()
     expect(page.locator('.choices button')).to_have_count(2,timeout=15000)
+    if live:
+        page.locator('.managed-proof summary').click()
+        expect(page.locator('.managed-proof')).to_contain_text(trace['job'][:8])
+    page.locator('.decision-chat details summary').click()
     page.locator('[name=buffer]').fill('12')
     expect(page.locator('.choices button')).to_have_count(0)
     after=task()

@@ -26,10 +26,29 @@ async function resources() {
 const imagery = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 export const streetMap = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
 export const streetCredit = '© Esri, HERE, Garmin, OpenStreetMap contributors';
+export const streetReference = 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}';
+export const streetReferenceCredit = '© Esri, HERE, Garmin, OpenStreetMap contributors';
+export function radarTemplate(url) {
+  return typeof url==='string' && /^https:\/\/tilecache\.rainviewer\.com\/v2\/radar\/[0-9a-f]{8,64}\/256\/\{z\}\/\{x\}\/\{y\}\/2\/[01]_[01]\.png$/i.test(url) ? url : '';
+}
+export function layerOpacity(value, fallback=1) {
+  return Number.isFinite(value)?Math.min(1,Math.max(0,value)):fallback;
+}
 const gray = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
 const credit = '© Esri, Maxar, Earthstar Geographics, GIS User Community';
 
-export async function openTerrain(host, { center, zoom, signal, onError, onPick, onSelect, onReady, street=false }) {
+// Choose screen-space labels in priority order. Coordinates never move; only captions collapse.
+export function captionSpace(occupied,kind,x,y,width,height) {
+  const person=kind==='tak';
+  const box=kind==='sky'?[x-14,y-14,x+103,y+15]:
+    person?[x-65,y-40,x+65,y+4]:[x-68,y-43,x+68,y+4];
+  const crowded=!person && (box[0]<0||box[1]<0||box[2]>width||box[3]>height||
+    occupied.some(b=>box[0]<b[2] && box[2]>b[0] && box[1]<b[3] && box[3]>b[1]));
+  occupied.push(crowded?[x-13,y-14,x+13,y+14]:box);
+  return !crowded;
+}
+
+export async function openTerrain(host, { center, zoom, signal, onError, onPick, onSelect, onReady, makePersonPin, street=false }) {
   ready ??= resources().catch(e => { ready = null; throw e; });
   const { C, hk } = await ready;
   signal.throwIfAborted();
@@ -42,9 +61,17 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
       <button data-tool="road" hidden>沿线高程</button>
       <button data-tool="relief">地形 ×1</button>
     </div>
+    <div class="terrain-orbit" role="group" aria-label="三维视角">
+      <button data-tool="orbit" aria-pressed="false" title="切换拖动方式">旋转</button>
+      <button data-tool="left" aria-label="左转 30 度">↶</button>
+      <button data-tool="compass" title="拖动调整方向和俯仰，点击朝北" aria-label="朝北并重置俯仰"><i>↑</i><span>0°</span></button>
+      <button data-tool="right" aria-label="右转 30 度">↷</button>
+      <button data-tool="tiltUp" aria-label="降低俯视角度">▴</button>
+      <button data-tool="tiltDown" aria-label="增加俯视角度">▾</button>
+    </div>
     <div class="terrain-info">
-      <small data-info="loading">正在加载卫星影像与地形…</small>
-      <strong data-info="reading">点击地面查询高程 · 按住 Ctrl 拖动旋转</strong>
+      <small data-info="loading">正在加载底图与地形…</small>
+      <strong data-info="reading">点击查高程 · 开启旋转后拖动地图</strong>
       <canvas width="480" height="108" hidden></canvas>
       <small data-info="details"></small><small data-info="warning" role="status"></small>
     </div>`;
@@ -88,8 +115,46 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
     if (!widget.isDestroyed()) widget.destroy();
     host.replaceChildren();
   }, { once: true });
+  const mapPins=[];
+  // Keep interactive markers accessible above WebGL while the globe moves or terrain refines.
+  scene.postRender.addEventListener(()=>{
+    const occupied=[];
+    const width=globe.clientWidth,height=globe.clientHeight;
+    for(const {node,point,altitude,heading,kind} of mapPins) {
+      point.height=altitude??scene.globe.getHeight(point)??0;
+      const world=C.Cartographic.toCartesian(point);
+      const pos=C.SceneTransforms.worldToWindowCoordinates(scene,world);
+      const visible=pos && pos.x>=0 && pos.x<width && pos.y>=0 && pos.y<height
+        && C.Cartesian3.dot(world,C.Cartesian3.subtract(camera.positionWC,world,new C.Cartesian3()))>0;
+      node.hidden=!visible;
+      if(!visible) continue;
+      node.classList.toggle('compact-pin',!captionSpace(occupied,kind,pos.x,pos.y,width,height));
+      node.style.left=pos.x+'px';
+      node.style.top=pos.y+'px';
+      if(heading!=null) {
+        // A projected north/east offset also handles pitched and rotated cameras.
+        const ahead=C.Cartesian3.fromRadians(point.longitude+Math.sin(heading)*0.00002/Math.max(0.01,Math.cos(point.latitude)),
+          point.latitude+Math.cos(heading)*0.00002,point.height);
+        const next=C.SceneTransforms.worldToWindowCoordinates(scene,ahead);
+        if(next) node.style.setProperty('--heading',Math.atan2(next.x-pos.x,pos.y-next.y)+'rad');
+      }
+    }
+  });
   const layers = scene.imageryLayers;
-  let base, radar, lastRadar, satellite = true;
+  let base, radar, lastRadar, reference, overlayStreets=false, satellite=true;
+  function syncReference() {
+    if(overlayStreets && !street && satellite) {
+      if(!reference) {
+        const provider=new C.UrlTemplateImageryProvider({url:streetReference,maximumLevel:18,credit:streetReferenceCredit});
+        provider.errorEvent.addEventListener(()=>warn('部分道路注记未加载'));
+        reference=layers.addImageryProvider(provider);
+      }
+      layers.raiseToTop(reference);
+    } else if(reference) {
+      layers.remove(reference);
+      reference=null;
+    }
+  }
   function setStreet(value) {
     if (value===street) return;
     street=value;
@@ -102,6 +167,7 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
       maximumLevel: street || satellite ? 18 : 16, credit:street ? streetCredit : credit });
     tiles.errorEvent.addEventListener(() => warn('部分底图未加载 · 高程单独读取'));
     base = layers.addImageryProvider(tiles, 0);
+    syncReference();
     tool('base').hidden=street;
     tool('base').textContent = satellite ? '灰阶' : '卫星';
   }
@@ -110,7 +176,7 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
   const paths = scene.groundPrimitives.add(new C.PrimitiveCollection());
   const routeLabels = scene.primitives.add(new C.LabelCollection({scene}));
   const road = scene.groundPrimitives.add(new C.PrimitiveCollection());
-  function groundLine(collection, positions, color, width) {
+  function groundLine(collection, positions, color, width, alpha=1) {
     if (positions.length < 2) return;
     if (!C.GroundPolylinePrimitive.isSupported(scene)) {
       warn('设备不支持贴地线，请返回二维查看路线');
@@ -122,76 +188,114 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
     collection.add(new C.GroundPolylinePrimitive({
       geometryInstances: new C.GeometryInstance({ geometry }),
       appearance: new C.PolylineMaterialAppearance({
-        material: C.Material.fromType('Color', { color: C.Color.fromCssColorString(color) }),
+        material: C.Material.fromType('Color', { color: C.Color.fromCssColorString(color).withAlpha(alpha) }),
       }),
     }));
   }
-  let currentLine;
-  function setRoute({ origin, destination, line, original, via }) {
-    if (currentLine) {
+  let currentLine, currentRoute={}, routeAlpha=1, routeVisible=true, routeText=true;
+  function setRoute(options={}) {
+    if(signal.aborted) return;
+    currentRoute=options;
+    routeAlpha=layerOpacity(options.opacity,routeAlpha);
+    routeVisible=options.visible!==false;
+    routeText=options.labels!==false;
+    const {origin,destination,line,original,via}=options;
+    if (currentLine && (line!==currentLine || !routeVisible || !routeAlpha)) {
       reading++;
       chart.hidden = true;
       info('reading').textContent = '路线已更新 · 可重新采样';
       info('details').textContent = '';
     }
     currentLine = line;
-    tool('road').hidden = !line;
+    tool('road').hidden = !line || !routeVisible || !routeAlpha;
     road.removeAll();
     routeLabels.removeAll();
-    if (original) groundLine(road, original, '#ed6928', 8);
-    if (line) groundLine(road, line, street ? '#1455da' : '#59ffe3', 5);
+    if (!routeVisible || !routeAlpha) {scene.requestRender();return;}
+    if (original) groundLine(road, original, '#ed6928', 8, routeAlpha);
+    if (line) groundLine(road, line, street ? '#1455da' : '#59ffe3', 5, routeAlpha);
+    if(!routeText) {scene.requestRender();return;}
     for (const [point, text] of [[origin,'A'], [via,'经'], [destination,'B']]) {
       if (point) routeLabels.add({ text, position: C.Cartesian3.fromDegrees(point[1],point[0]),
         heightReference: C.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Infinity,
-        fillColor: C.Color.GOLD, font: 'bold 18px sans-serif', showBackground: true });
+        fillColor:C.Color.GOLD.withAlpha(routeAlpha), backgroundColor:C.Color.BLACK.withAlpha(0.78*routeAlpha),
+        font:'bold 18px sans-serif', showBackground:true });
     }
     scene.requestRender();
   }
+  let oriented=false;
   function fit(line) {
     const sphere = C.BoundingSphere.fromPoints(line.map(([lat,lon]) => C.Cartesian3.fromDegrees(lon,lat)));
     const portrait = Math.max(1, globe.clientHeight / Math.max(1, globe.clientWidth));
-    camera.viewBoundingSphere(sphere, new C.HeadingPitchRange(0,-1.05,Math.max(1800, sphere.radius*3*portrait)));
+    camera.viewBoundingSphere(sphere, new C.HeadingPitchRange(oriented?camera.heading:0,oriented?camera.pitch:-1.05,Math.max(1800, sphere.radius*3*portrait)));
     camera.lookAtTransform(C.Matrix4.IDENTITY);
     scene.requestRender();
   }
   let signature = '';
-  function update({ items = [], routes = [], radarUrl = '' }) {
+  function update({ items = [], routes = [], radarUrl = '', opacity={}, labels:showLabels=true, streetLabels=false }) {
     if (signal.aborted) return;
-    if (lastRadar !== radarUrl) {
-      lastRadar = radarUrl;
+    overlayStreets=Boolean(streetLabels);
+    const url=radarTemplate(radarUrl);
+    if (lastRadar !== url) {
+      lastRadar=url;
       if (radar) layers.remove(radar);
-      radar = null;
-      if (radarUrl) {
-        radar = layers.addImageryProvider(new C.UrlTemplateImageryProvider({
-          url: radarUrl, maximumLevel: 7, credit: 'RainViewer' }));
-        radar.alpha = 0.45;
+      radar=null;
+      if(url) {
+        const provider=new C.UrlTemplateImageryProvider({url,maximumLevel:7,
+          credit:new C.Credit('<a href="https://www.rainviewer.com/" target="_blank" rel="noopener noreferrer">Weather data by RainViewer</a>',true)});
+        provider.errorEvent.addEventListener(()=>{if(lastRadar===url) warn('部分降雨雷达瓦片未加载');});
+        radar=layers.addImageryProvider(provider);
       }
     }
-    const key = JSON.stringify([items, routes]);
-    if (key === signature) return;
-    signature = key;
+    if(radar) {
+      radar.alpha=layerOpacity(opacity.radar,0.45);
+      radar.show=radar.alpha>0;
+    }
+    syncReference();
+    const alpha=layerOpacity(opacity.route,routeAlpha);
+    if(routeAlpha!==alpha || routeText!==showLabels)
+      setRoute({...currentRoute,opacity:alpha,labels:showLabels});
+    scene.requestRender();
+    const key=JSON.stringify([items,routes,showLabels,opacity.sky,opacity.weather,opacity.tak,opacity.sites,alpha]);
+    if(key===signature) return;
+    signature=key;
+    for(const pin of mapPins.splice(0)) pin.node.remove();
     labels.removeAll();
     paths.removeAll();
-    for (const item of items) {
-      const { latitude, longitude, geometric_altitude: altitude } = item;
-      const airborne = item.observed && !item.ground;
-      const elevated = airborne && Number.isFinite(altitude);
-      const position = C.Cartesian3.fromDegrees(longitude, latitude, elevated ? altitude : 0);
-      const color = C.Color.fromCssColorString(item.color || '#8ae9ff');
-      const heightReference = elevated ? C.HeightReference.NONE : C.HeightReference.CLAMP_TO_GROUND;
-      const id = { item };
-      const suffix = elevated ? ' · ' + Math.round(altitude) + ' m' : airborne ? ' · 平面位置' : '';
-      labels.add({ id, position, heightReference, text: (airborne ? '✈ ' : '● ') + item.callsign + suffix,
-        font: '14px sans-serif', fillColor: color, showBackground: true, pixelOffset: new C.Cartesian2(0,-14),
-        disableDepthTestDistance: Infinity });
+    for(const item of items) {
+      const {latitude,longitude,geometric_altitude:altitude}=item;
+      const kind=item.layer || (item.site?'sites':item.observed?'sky':'tak');
+      const alpha=layerOpacity(opacity[kind]);
+      if(!alpha || !Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
+      const airborne=kind==='sky' && !item.ground;
+      const elevated=airborne && Number.isFinite(altitude);
+      if((item.linked||item.layer==='sky'||item.layer==='weather') && makePersonPin) {
+        const node=makePersonPin(item,onSelect,showLabels);
+        node.style.opacity=alpha;
+        node.hidden=true;
+        globe.append(node);
+        mapPins.push({node,kind,point:C.Cartographic.fromDegrees(longitude,latitude),altitude:elevated?altitude:null,
+          heading:kind==='sky' && Number.isFinite(item.heading)?C.Math.toRadians(item.heading):null});
+        continue;
+      }
+      const position=C.Cartesian3.fromDegrees(longitude,latitude,elevated?altitude:0);
+      const color=C.Color.fromCssColorString(item.color||'#8ae9ff').withAlpha(alpha);
+      const heightReference=elevated?C.HeightReference.NONE:C.HeightReference.CLAMP_TO_GROUND;
+      const id={item};
+      const suffix=elevated?' · '+Math.round(altitude)+' m':airborne?' · 平面位置':'';
+      labels.add({id,position,heightReference,text:(airborne?'✈':'●')+(showLabels?' '+item.callsign+suffix:''),
+        font:showLabels?'14px sans-serif':'bold 20px sans-serif',fillColor:color,showBackground:true,
+        backgroundColor:C.Color.BLACK.withAlpha(0.7*alpha),pixelOffset:new C.Cartesian2(0,-14),
+        disableDepthTestDistance:Infinity});
     }
-    for (const route of routes) groundLine(paths, route.positions, route.color, 3);
+    const priority={tak:0,weather:1,sky:2};
+    mapPins.sort((a,b)=>priority[a.kind]-priority[b.kind]);
+    if(alpha>0) for(const route of routes) groundLine(paths,route.positions,route.color,3,alpha);
     scene.requestRender();
   }
 
   function focus(lat, lon, level = 12) {
     const range = Math.max(1300, Math.min(15000000, 54000 * 2 ** (11-level)));
-    camera.lookAt(C.Cartesian3.fromDegrees(lon, lat), new C.HeadingPitchRange(0, C.Math.toRadians(-42), range));
+    camera.lookAt(C.Cartesian3.fromDegrees(lon, lat), new C.HeadingPitchRange(oriented?camera.heading:0, oriented?camera.pitch:C.Math.toRadians(-42), range));
     camera.lookAtTransform(C.Matrix4.IDENTITY);
     scene.requestRender();
   }
@@ -333,10 +437,71 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
     }
   }, C.ScreenSpaceEventType.LEFT_CLICK);
   tool('base').onclick = () => { satellite = !satellite; setBase(); };
-  tool('north').onclick = () => {
-    const location = view();
-    if (location) focus(...location.center, location.zoom);
+  const compass=tool('compass');
+  const turn=(degrees,tilt,reset=false)=>{
+    const pixel=new C.Cartesian2(globe.clientWidth/2,globe.clientHeight/2);
+    const ray=camera.getPickRay(pixel);
+    const pivot=(ray&&scene.globe.pick(ray,scene)) || camera.pickEllipsoid(pixel);
+    if(!pivot) {warn('请先回到全线视角');return;}
+    const range=C.Cartesian3.distance(camera.positionWC,pivot);
+    oriented=true;
+    const heading=reset?0:camera.heading+C.Math.toRadians(degrees);
+    const pitch=C.Math.toRadians(reset?-45:Math.max(-88,Math.min(-20,C.Math.toDegrees(camera.pitch)+tilt)));
+    camera.lookAt(pivot,new C.HeadingPitchRange(heading,pitch,range));
+    camera.lookAtTransform(C.Matrix4.IDENTITY);
+    scene.requestRender();
   };
+  scene.postRender.addEventListener(()=>{
+    const angle=Math.round(C.Math.toDegrees(camera.heading))%360;
+    const pitch=Math.round(C.Math.toDegrees(camera.pitch));
+    if(compass.dataset.heading!==String(angle)) {
+      compass.dataset.heading=angle;
+      compass.querySelector('i').style.transform='rotate('+(-angle)+'deg)';
+      compass.querySelector('span').textContent=angle+'°';
+    }
+    compass.dataset.pitch=pitch;
+  });
+  tool('north').onclick=()=>turn(0,0,true);
+  tool('left').onclick=()=>turn(-30,0);
+  tool('right').onclick=()=>turn(30,0);
+  tool('tiltUp').onclick=()=>turn(0,10);
+  tool('tiltDown').onclick=()=>turn(0,-10);
+  const controls=scene.screenSpaceCameraController;
+  let orbit=false;
+  tool('orbit').onclick=()=>{
+    orbit=!orbit;
+    tool('orbit').setAttribute('aria-pressed',orbit);
+    globe.classList.toggle('orbit-mode',orbit);
+    controls.enableRotate=!orbit;
+    controls.enableTilt=!orbit;
+    info('reading').textContent=orbit?'拖动调整方向与俯仰 · 再点旋转返回平移':'点击地面查询高程';
+  };
+  // Apply yaw / pitch about the centre terrain hit. Keep wheel and pinch zoom available.
+  function orbitDrag(node,enabled) {
+    let drag=null,skipClick=false;
+    node.addEventListener('pointerdown',e=>{
+      if(!enabled()||e.button!==0||!e.isPrimary) {drag=null;return;}
+      skipClick=false;
+      drag={x:e.clientX,y:e.clientY,id:e.pointerId};
+      node.setPointerCapture(e.pointerId);
+    },{signal});
+    node.addEventListener('pointermove',e=>{
+      if(!drag||e.pointerId!==drag.id||!enabled()) return;
+      const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if(!skipClick && Math.hypot(dx,dy)<4) return;
+      skipClick=true;
+      turn(dx*0.45,-dy*0.25);
+      drag.x=e.clientX;drag.y=e.clientY;
+    },{signal});
+    node.addEventListener('lostpointercapture',()=>{drag=null;},{signal});
+    node.addEventListener('click',e=>{
+      if(skipClick && e.detail) {e.preventDefault();e.stopImmediatePropagation();}
+      skipClick=false;
+    },{signal,capture:true});
+  }
+  orbitDrag(compass,()=>true);
+  orbitDrag(scene.canvas,()=>orbit);
+  compass.onclick=()=>turn(0,0,true);
   tool('peak').onclick = () => {
     const peak = [22.411,114.124];
     focus(...peak, 14);

@@ -38,3 +38,8 @@
 }
 
 .reviewing :is(#command,#team){display:none}
+#positionTools{display:flex;gap:6px}
+#positionTools button{flex:1;padding:6px 3px;font-size:12px}
+#cotState{font:11px/1.4 system-ui;color:var(--gold)}
+#command:has(#positionTools:not([hidden])) .person{padding:7px 10px}
+#command:has(#positionTools:not([hidden])) #thread{flex-basis:62px}
