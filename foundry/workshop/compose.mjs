@@ -45,6 +45,10 @@ export async function compose(engine, root, dir) {
     (await import('./handoff.mjs')).handoff(doc);
     if (routes) (await import('./route-review.mjs')).routeReview(doc);
   }
+  if (routes && process.env.TOC_MACHINERY==='1') {
+    const {addProcessLogs}=await engine('packages/ontology/process-definition');
+    (await import('./processes.mjs')).processes(doc,addProcessLogs);
+  }
   const model = new Ontology(doc);
   const pkg = {format:'eigos-ontology-package-v1', ontology:doc.id, version:doc.version,digest:model.digest,document:doc};
   const manifest = JSON.parse(await readFile(resolve(root,'manifest.json'),'utf8'));

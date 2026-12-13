@@ -119,3 +119,39 @@ node --import tsx "$TOC_HOME/foundry/workshop/gateway.mjs" --prebuilt
 - 新任务版本、换人或超时让旧批准失去当前效力。历史审阅结论保留。演练只允许一个合成任务。版本判断尚未覆盖天气、外部路况或路网文件的独立更新。
 
 在配套 TOC Web 完成 scripts/check_route_review.py 后，从相同引擎根目录执行 `node --import tsx "$TOC_HOME/foundry/workshop/verify-route-review.mjs"`。它绕过前端直接验证过期输入、篡改摘要、错误任务版本与试图重绑旧方案均被拒绝。演练使用本机开发身份，双窗口检查并未证明独立人员审批或生产环境的授权隔离。
+
+## Machinery 交接与路线流程
+
+在全新的合成 schema 启用上述路线演练，并在 install 之前加上以下设置。使用独立、非生产 PostgreSQL 17，数据库容器须使用命名持久卷，避免容器随 Docker 重启销毁后历史不可恢复。保留旧 schema，不在旧安装上直接替换实现包。
+
+```sh
+export TOC_MACHINERY=1 PORT=18494 PUBLIC_URL=http://127.0.0.1:18494
+```
+
+1. 按路线章节执行 install、seed、handoff-seed，启动 gateway，使用 install 输出的 release 固定 TOC_EXERCISE_RELEASE。继续保留 TOC_HANDOFF_DRILL 与 TOC_ROUTE_REVIEW。Machinery 增加 TransferLegHandoffStateLog 和 RouteImpactReviewStateLog，接驳主流程与交接并行，路线审阅是子流程。交接申请保护原司机责任，确认停止时同时修改交接和执行状态。完成任务须处于无交接状态，路线审核还要求关联任务已接单。未收到、未接单、已过期等判定仍需现有领域条件共同校验。
+2. 按 TOC Web 评测说明启动隔离 MDN Agents 0.3.0，限定 127.0.0.1:18798。使用其专用开发令牌 MDN_AGENTS_DEV_ADMIN_TOKEN。一次性为合成流程新建无工具的 mock Agent 和会话，或指定此演练已建立的同一会话。示例在 Node 22 执行，只有第一次配置时运行。
+
+```sh
+export TOC_MACH_SESSION="$(node --input-type=module <<'JS'
+const create=async (path,data)=>{
+  const response=await fetch('http://127.0.0.1:18798/api/'+path,{method:'POST',redirect:'error',
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+process.env.MDN_AGENTS_DEV_ADMIN_TOKEN},
+    body:JSON.stringify(data)});
+  if(!response.ok) throw Error(path+' '+response.status);
+  return response.json();
+};
+const agent=await create('agents',{name:'TOC Machinery rehearsal',kind:'assistant',provider:'mock',
+  model:'mock-1',system_prompt:'Observe synthetic process updates. Never dispatch.',tools:[]});
+const session=await create('sessions',{agent_id:agent.id,title:'TOC Machinery rehearsal'});
+console.log(session.id);
+JS
+)"
+mkdir -p "$TOC_HOME/data/workshop/$EIGOS_PG_SCHEMA"
+export TOC_MACH_STATUS="$TOC_HOME/data/workshop/$EIGOS_PG_SCHEMA/worker-status.json"
+cd "$ENGINE"
+node --import tsx "$TOC_HOME/foundry/workshop/machinery-worker.mjs"
+```
+
+3. 每个独立演练库只运行一个该 Worker，不能和其他任务共享队列。它使用 Foundry 原生 watchMachinery、ChangeSubscriptions、ObservationInterests、Automation 和 ProcessNotifications，在同一会话投递已提交变更。默认不消费业务外发 Outbox，不执行实际调度。人员交接和路线提交产生站内通知，等待原司机停止超过 300 秒、派发后超过 900 秒未接单分别触发提醒。撤回后前一个状态的延迟通知应由当前状态核验拦截。路线状态的提交与失效由 Function 和 Action 复核，保留当时的历史审批。
+4. Worker 只在变更扫描追上且关联任务已完成后取消过期的路线订阅。失败状态保留供核对。进程重启沿用原 schema、会话和订阅请求键，不得把确认过的旧事件投向新会话。隔离 Agents 的内存库重启后不具备跨进程持久性。
+5. 先执行 Web 侧双窗口路线测试，再执行三人交接测试。待队列收敛后从引擎目录运行 `node --import tsx "$TOC_HOME/foundry/workshop/verify-machinery.mjs"`。逐条核对原会话中的请求 ID、订阅、对象和提交区间，检查每条事件仅有一份。事件投递无法证明模型已读取或决定下一步。
