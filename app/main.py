@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import UUID4
 
 from .actions import execute_task_action
+from .storm import register_storm, storm_monitor
 from .arrival_desk import ArrivalDesk, register_arrival_desk
 from .bindings import (can_read_task, event_and_definition, load_definitions, ref_of, require_task, resolve, task_rows)
 from .models import ActionInput, MessageInput, ProposalInput
@@ -139,7 +140,7 @@ def create_app(db_path=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        async with pilot_lifespan(settings)(app), pickup.running(bool(settings.tokens)), changes.running(), channel_wakeups.running(), rns_gateway_lifespan(rns_gateway):
+        async with pilot_lifespan(settings)(app), pickup.running(bool(settings.tokens)), changes.running(), channel_wakeups.running(), rns_gateway_lifespan(rns_gateway), storm_monitor(app):
             yield
 
     app = FastAPI(title="Operations Runtime", version="0.5.0", lifespan=lifespan)
@@ -190,6 +191,7 @@ def create_app(db_path=None):
         rns_gateway=rns_gateway,
     )
     register_agent_console(app, identity, store, definitions, settings, foundry_bridge=foundry_bridge)
+    register_storm(app, store, identity, bool(settings.tokens))
     changes = WorkspaceChanges(store, field.enabled)
     changes.register(app, identity, activities)
     mode = "pilot" if settings.tokens else "local_demo"
@@ -207,7 +209,9 @@ def create_app(db_path=None):
                       if "device" not in user or field.event_access(conn, row["id"], user["actor"])]
             passkey_session = conn.execute("""SELECT expires_at FROM field_devices WHERE token_hash=?
                                            AND auth_method='passkey'""", (user["device"],)).fetchone() if "device" in user else None
-        return {"mode": mode, "events": events, "roles": ["dispatcher", "staff"],
+        return {"route_impacts": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
+                "storm_drill": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
+                "mode": mode, "events": events, "roles": ["dispatcher", "staff"],
                 "identity": {k: v for k, v in user.items() if k != "device"}, "field_binding_enabled": field.enabled,
                 "email_enrollment": field.email_enrollment,
                 "passkey_session_expires_at": passkey_session["expires_at"] if passkey_session else None,

@@ -13,14 +13,7 @@ import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-internal class OpsClient(address: String, private val accessCode: String, allowLocalHttp: Boolean, private val callsign: String) {
-    private val base = URI(address.trim()).also { uri ->
-        val local = uri.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
-        require(uri.host != null && uri.userInfo == null && uri.rawQuery == null && uri.rawFragment == null)
-        require(uri.scheme == "https" || (allowLocalHttp && local && uri.scheme == "http"))
-    }.toString().trimEnd('/')
-
-    val origin: String get() = base
+internal class OpsClient(address: String, private val accessCode: String, allowLocalHttp: Boolean, private val callsign: String) : OperatorClient(address, accessCode, allowLocalHttp) {
     val bound: Boolean get() = accessCode.startsWith("pxd-")
     val localSessionKey: String by lazy { fingerprint(origin + "|" + accessCode) }
     var channelFeedSupported = true
@@ -124,9 +117,6 @@ internal class OpsClient(address: String, private val accessCode: String, allowL
 
     suspend fun direct(eventId: String, actor: String) =
         request(fieldPath(eventId, "direct"), JSONObject().put("person_id", actor))
-    suspend fun inbox(eventId: String) = request(fieldPath(eventId, "inbox"))
-    suspend fun markReceived(eventId: String, taskId: String) =
-        request(fieldPath(eventId, "received"), JSONObject().put("task_id", taskId))
     suspend fun requestAssistance(eventId: String, task: JSONObject, requestId: String, note: String) =
         request(eventPath(eventId, "qrf/assistance"), JSONObject().put("task", task)
             .put("request_id", requestId).put("note", note))
@@ -371,22 +361,6 @@ internal class OpsClient(address: String, private val accessCode: String, allowL
     suspend fun receiveInstruction(eventId: String, id: String) =
         request(fieldPath(eventId, "dispatch/${segment(id)}/receive"), JSONObject())
 
-    suspend fun action(
-        eventId: String,
-        actionType: String,
-        ref: JSONObject,
-        version: Int,
-        key: String,
-        parameters: JSONObject,
-        proposalId: String? = null,
-    ) =
-        request(eventPath(eventId, "actions"), JSONObject()
-            .put("action_type", actionType)
-            .put("target_ref", ref)
-            .put("expected_version", version)
-            .put("idempotency_key", key)
-            .put("parameters", parameters).apply { if (proposalId != null) put("proposal_id", proposalId) })
-
     suspend fun join(eventId: String, channel: String = "ptt", target: RadioTarget? = null): MediaSession {
         val result = request(mediaPath(eventId, "$channel/join", target), JSONObject().put("callsign", callsign))
         return MediaSession(result.getString("session_id"), result.getString("url"), result.getString("token"))
@@ -445,80 +419,12 @@ internal class OpsClient(address: String, private val accessCode: String, allowL
             }
         }
 
-    private fun segment(value: String) = URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
-    private fun eventPath(eventId: String, suffix: String) = "/api/events/${segment(eventId)}/$suffix"
-    private fun fieldPath(eventId: String, suffix: String) = "/api/field/events/${segment(eventId)}/$suffix"
     private fun conferencePath(eventId: String, id: String) = fieldPath(eventId, "conferences/${segment(id)}")
     private fun photoPath(eventId: String, taskId: String) = fieldPath(eventId, "tasks/${segment(taskId)}/photos")
     private fun mediaPath(eventId: String, suffix: String, target: RadioTarget?) =
         if (target == null) eventPath(eventId, suffix) else fieldPath(eventId, "channels/${segment(target.id)}/$suffix")
 
-    private suspend fun request(
-        path: String,
-        body: JSONObject? = null,
-        timeoutMs: Int = 8_000,
-        idempotencyKey: String? = null,
-    ): JSONObject =
-        withContext(Dispatchers.IO) {
-            val http = connection(path, timeoutMs)
-            try {
-                http.setRequestProperty("Accept", "application/json")
-                if (idempotencyKey != null) http.setRequestProperty("Idempotency-Key", idempotencyKey)
-                if (body != null) {
-                    http.requestMethod = "POST"
-                    http.doOutput = true
-                    http.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    val bytes = body.toString().toByteArray(StandardCharsets.UTF_8)
-                    http.setFixedLengthStreamingMode(bytes.size)
-                    http.outputStream.use { it.write(bytes) }
-                }
-                val status = http.responseCode
-                if (status !in 200..299) throw responseError(http, status)
-                http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
-            } finally {
-                http.disconnect()
-            }
-        }
 
-    private fun responseError(http: HttpURLConnection, status: Int): OpsException {
-        val error = http.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-        val failure = error?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val detail = failure?.optString("detail")
-        val message = detail?.takeIf { it.isNotBlank() && !it.startsWith("[") }
-        var unknownAgreementKey = false
-        var unknownRnsIdentity = false
-        if (status == 422) {
-            val errors = failure?.optJSONArray("detail")
-            val count = errors?.length() ?: 0
-            for (i in 0 until count) {
-                val field = errors?.optJSONObject(i) ?: continue
-                val location = field.optJSONArray("loc") ?: continue
-                if (field.optString("type") == "extra_forbidden" &&
-                    location.length() == 2 && location.optString(0) == "body"
-                ) {
-                    when (location.optString(1)) {
-                        "agreement_key" -> unknownAgreementKey = true
-                        "rns_identity" -> unknownRnsIdentity = true
-                    }
-                }
-            }
-        }
-        val conflictPayload = if (status == 409) failure else null
-        return OpsException(
-            status = status,
-            message = message ?: "请求失败（HTTP $status）",
-            unknownAgreementKey = unknownAgreementKey,
-            unknownRnsIdentity = unknownRnsIdentity,
-            conflictPayload = conflictPayload,
-        )
-    }
-
-    private fun connection(path: String, timeoutMs: Int) = (URI(base + path).toURL().openConnection() as HttpURLConnection).apply {
-        connectTimeout = timeoutMs
-        readTimeout = timeoutMs
-        instanceFollowRedirects = false
-        if (accessCode.isNotEmpty()) setRequestProperty("Authorization", "Bearer $accessCode")
-    }
 }
 
 internal data class RadioTarget(val id: String, val name: String, val kind: String) {
@@ -526,14 +432,6 @@ internal data class RadioTarget(val id: String, val name: String, val kind: Stri
 }
 
 internal data class MediaSession(val id: String, val url: String, val token: String)
-
-internal class OpsException(
-    val status: Int,
-    message: String,
-    val unknownAgreementKey: Boolean = false,
-    val unknownRnsIdentity: Boolean = false,
-    val conflictPayload: JSONObject? = null,
-) : IOException(message)
 
 internal fun validateMediaUrl(address: String, allowLocal: Boolean) {
     val url = URI(address)

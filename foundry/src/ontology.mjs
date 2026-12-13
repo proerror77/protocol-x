@@ -248,9 +248,23 @@ function makeScenarioReviewAction(apiName, description, fields, requiredFields, 
   };
 }
 
+const impactParameters = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    impact: objectRefJsonSchema, expectedRevision: { type: 'integer', minimum: 1 },
+    sequence: { type: 'integer', minimum: 1 },
+    event: { type: 'string', minLength: 1, maxLength: 160 },
+    phase: { type: 'string', enum: ['monitor','review','approved','invalidated','sent','stop_requested','stopped','completed','closed'] },
+    observedAt: { type: 'string', format: 'date-time' },
+    evidence: { type: 'string', minLength: 1, maxLength: 8192 },
+    digest: snapshotSchema,
+  },
+  required: ['impact', 'expectedRevision', 'sequence', 'event', 'phase', 'observedAt', 'evidence', 'digest'],
+};
+
 export const tocOntologyDocument = {
   id: 'TocOperations',
-  version: '3.0.3',
+  version: '3.4.0',
 
   // ===========================================================================
   // R5 — Shared Properties & Value Types
@@ -519,6 +533,79 @@ export const tocOntologyDocument = {
   // R2 & R3 — ObjectTypes (17 Domain/Join + 3 ProcessLog + Scenario = 21)
   // ===========================================================================
   objectTypes: [
+    {
+      apiName: 'OperatorEndpoint', displayName: 'Operator endpoint',
+      description: 'Verified client registration for a single event membership, never a raw credential',
+      primaryKey: 'id', titleProperty: 'client', interfaces: {},
+      properties: { id: textProp('Opaque per-event binding key'), membershipId: textProp('Operator membership'),
+        client: textProp('Client family'), suspended: boolProp('Disable this client independently of the person') },
+    },
+    {
+      apiName: 'FieldReceipt', displayName: 'Field receipt', description: 'Device receipt distinct from operator acceptance',
+      primaryKey: 'id', titleProperty: 'status', interfaces: {},
+      properties: { id: textProp('Delivery correlation key'), endpointId: textProp('Receiving client'),
+        transferId: textProp('Delivered transfer'), taskRevision: intProp('Delivered revision',1),
+        status: textProp('Receipt lifecycle'), receivedAt: dateTimeProp('Device confirmation',true) },
+    },
+    {
+      apiName: 'OperationalResponse', displayName: 'Operational response',
+      description: 'Independent incident, responsibility and outcome for one monitored requirement',
+      primaryKey: 'id', titleProperty: 'measure', interfaces: {},
+      properties: {
+        id: textProp('Response stream identifier'),
+        requirementId: textProp('Bound information requirement'),
+        owner: textProp('Responsible desk'),
+        status: textProp('monitoring, open, acknowledged, resolved or archived'),
+        episode: intProp('Sequence at first detection, or zero'),
+        condition: textProp('Latest verified condition or evidence gap'),
+        measure: textProp('Recommended measure'),
+        outcome: textProp('Monitoring outcome'),
+        evidenceDigest: textProp('Last assessed evidence', false),
+        openedAt: textProp('First detection, empty before detection', false),
+        acknowledgedBy: textProp('Simulated handling seat, empty until accepted', false),
+        acknowledgedAt: textProp('Acceptance time, empty until accepted', false),
+        resolvedAt: textProp('Recovery time, empty without recovery', false),
+      },
+    },
+    {
+      apiName: 'RouteImpact', displayName: 'Route impact and response',
+      description: 'Versioned impact of a route observation on a shuttle transfer',
+      primaryKey: 'id', titleProperty: 'event', interfaces: {},
+      properties: {
+        id: textProp('Assessment record'), transferId: textProp('Affected TransferLeg'),
+        sequence: intProp('Event order'), event: textProp('Trigger'), phase: textProp('Operational phase'),
+        status: textProp('pending, active or archived'), routeDigest: textProp('Planned geometry fingerprint'),
+        provider: textProp('Route source'), meters: intProp('Rounded driving distance, zero if unknown'),
+        seconds: intProp('Static driving time, zero if unknown'), plannedAt: dateTimeProp('Planning time', true),
+        observedAt: dateTimeProp('Assessment time'), evidence: textProp('Frozen evidence and review references', false),
+        responses: textProp('Frozen concurrent responses at this decision', false),
+        digest: textProp('Dependency fingerprint', false), response: textProp('Required response', false),
+        severity: textProp('Severity', false), owner: textProp('Responsible desk', false),
+        reason: textProp('Evidence supporting the response', false), policy: textProp('Rule revision', false),
+        excludePrimary: boolProp('Do not use original route', false),
+        needsVerification: boolProp('Require evidence before planning', false),
+      },
+    },
+    {
+      apiName: 'InformationRequirement', displayName: 'Transfer information requirement',
+      description: 'One time-bounded question about a transfer, with a source and a review owner',
+      primaryKey: 'id', titleProperty: 'question', interfaces: {},
+      properties: {
+        id: textProp('Requirement identifier'),
+        transferId: textProp('Transfer under observation'),
+        question: textProp('Question to keep answered'),
+        owner: textProp('Role responsible for missing evidence'),
+        source: textProp('Allowed observation source'),
+        fallback: textProp('Authorized secondary source'),
+        maxAgeSeconds: intProp('Maximum acceptable observation age', 1),
+        deadline: dateTimeProp('Stop monitoring at this instant', true),
+        status: { description: 'Evidence coverage', required: true,
+          schema: { type: 'string', enum: ['missing', 'satisfied', 'expired', 'conflict', 'cancelled'] } },
+        evidenceDigest: textProp('Dependency fingerprint', false),
+        validUntil: dateTimeProp('Latest instant this evidence may be used'),
+        nextCheck: dateTimeProp('Next observation check'),
+      },
+    },
     // 1. Event
     {
       apiName: 'Event',
@@ -1254,6 +1341,26 @@ export const tocOntologyDocument = {
   // R1 & R2 — LinkTypes (35 total: 32 domain/join/M2M + 3 ProcessLog)
   // ===========================================================================
   linkTypes: [
+    { apiName: 'EndpointMembership', description: 'Clients of a single operator membership',
+      from: { type: 'OperatorEndpoint', name: 'membership', cardinality: 'one' },
+      to: { type: 'EventMembership', name: 'endpoints', cardinality: 'many' } },
+    { apiName: 'ReceiptEndpoint', description: 'Delivery to an enrolled endpoint',
+      from: { type: 'FieldReceipt', name: 'endpoint', cardinality: 'one' },
+      to: { type: 'OperatorEndpoint', name: 'receipts', cardinality: 'many' } },
+    { apiName: 'ReceiptTransfer', description: 'Delivery evidence for a transfer',
+      from: { type: 'FieldReceipt', name: 'transfer', cardinality: 'one' },
+      to: { type: 'TransferLeg', name: 'fieldReceipts', cardinality: 'many' } },
+    { apiName: 'ResponseRequirement', description: 'Response ownership follows the monitored question',
+      from: { type: 'OperationalResponse', name: 'requirement', cardinality: 'one' },
+      to: { type: 'InformationRequirement', name: 'responses', cardinality: 'many' } },
+    { apiName: 'ImpactTransfer', description: 'One transfer may have many route impact records',
+      from: { type: 'RouteImpact', name: 'transfer', cardinality: 'one' },
+      to: { type: 'TransferLeg', name: 'routeImpacts', cardinality: 'many' } },
+    {
+      apiName: 'RequirementTransfer', description: 'Evidence needed by a specific transfer',
+      from: { type: 'InformationRequirement', name: 'transfer', cardinality: 'one' },
+      to: { type: 'TransferLeg', name: 'requirements', cardinality: 'many' },
+    },
     // Event & Global Asset links
     {
       apiName: 'EventVenueSite',
@@ -1477,6 +1584,12 @@ export const tocOntologyDocument = {
   // R6 — Guard & Domain Functions
   // ===========================================================================
   functionTypes: [
+    { apiName: 'CanReceiveTransfer', description: 'Check assignment, event, membership, endpoint and exact revision',
+      parameters: { type:'object', properties:{ endpoint: objectRefJsonSchema, transfer: objectRefJsonSchema,
+        taskRevision: {type:'integer',minimum:1} }, required:['endpoint','transfer','taskRevision'], additionalProperties:false },
+      returns: { type:'boolean' } },
+    { apiName: 'EvaluateRouteImpact', description: 'Evaluate bound requirement revisions and supersede prior response',
+      edits: true, parameters: impactParameters, returns: objectRefJsonSchema },
     {
       apiName: 'CanTransitionDispatchState',
       description: 'Guard validating legal TransferLeg/Session dispatchState Machinery transitions',
@@ -1647,6 +1760,148 @@ export const tocOntologyDocument = {
   // R6 — Actions (Explicit business intent, ObjectRef params, full guards)
   // ===========================================================================
   actionTypes: [
+    { apiName: 'BindOperatorEndpoint', description: 'Register an externally verified client binding',
+      parameters: { type:'object', properties:{ id:snapshotSchema, membership:objectRefJsonSchema,
+        client:{type:'string',enum:['protocol_x','atak']} }, required:['id','membership','client'],additionalProperties:false },
+      objectParameters:{membership:'EventMembership'}, submissionCriteria:[],
+      rules:[
+        {op:'createObject',object:{type:'OperatorEndpoint',id:input('id')},properties:{
+          id:input('id'),membershipId:inputPath('membership','id'),client:input('client'),suspended:lit(false)}},
+        {op:'addLink',link:'EndpointMembership',from:{type:'OperatorEndpoint',id:input('id')},
+          to:{type:'EventMembership',id:inputPath('membership','id')}}],
+      result:{type:'OperatorEndpoint',id:input('id')} },
+    { apiName:'SuspendOperatorEndpoint',description:'Revoke one endpoint',
+      parameters:{type:'object',properties:{endpoint:objectRefJsonSchema,expectedRevision:{type:'integer',minimum:1}},
+        required:['endpoint','expectedRevision'],additionalProperties:false},
+      objectParameters:{endpoint:'OperatorEndpoint'},submissionCriteria:[],
+      rules:[{op:'editObject',object:input('endpoint'),expectedRevision:input('expectedRevision'),properties:{suspended:lit(true)}}],
+      result:{type:'OperatorEndpoint',id:inputPath('endpoint','id')} },
+    { apiName:'RecordFieldReceipt',description:'Record delivery without moving dispatch state',
+      parameters:{type:'object',properties:{id:snapshotSchema,endpoint:objectRefJsonSchema,transfer:objectRefJsonSchema,
+        taskRevision:{type:'integer',minimum:1},receivedAt:{type:'string',format:'date-time'}},
+        required:['id','endpoint','transfer','taskRevision','receivedAt'],additionalProperties:false},
+      objectParameters:{endpoint:'OperatorEndpoint',transfer:'TransferLeg'},
+      submissionCriteria:[{function:'CanReceiveTransfer',arguments:{endpoint:input('endpoint'),transfer:input('transfer'),
+        taskRevision:input('taskRevision')},message:'Stale or unassigned endpoint'}],
+      rules:[
+        {op:'createObject',object:{type:'FieldReceipt',id:input('id')},properties:{id:input('id'),
+          endpointId:inputPath('endpoint','id'),transferId:inputPath('transfer','id'),
+          taskRevision:input('taskRevision'),status:lit('received'),receivedAt:input('receivedAt')}},
+        {op:'addLink',link:'ReceiptEndpoint',from:{type:'FieldReceipt',id:input('id')},to:{type:'OperatorEndpoint',id:inputPath('endpoint','id')}},
+        {op:'addLink',link:'ReceiptTransfer',from:{type:'FieldReceipt',id:input('id')},to:{type:'TransferLeg',id:inputPath('transfer','id')}}],
+      result:{type:'FieldReceipt',id:input('id')} },
+    { apiName:'ArchiveFieldReceipt',description:'Retain historical receipt',
+      parameters:{type:'object',properties:{receipt:objectRefJsonSchema,expectedRevision:{type:'integer',minimum:1}},
+        required:['receipt','expectedRevision'],additionalProperties:false},
+      objectParameters:{receipt:'FieldReceipt'},submissionCriteria:[],
+      rules:[{op:'editObject',object:input('receipt'),expectedRevision:input('expectedRevision'),properties:{status:lit('archived')}}],
+      result:{type:'FieldReceipt',id:inputPath('receipt','id')} },
+    {
+      apiName: 'StartOperationalResponse', description: 'Bind one response stream to a requirement',
+      parameters: { type: 'object', additionalProperties: false, required: ['requirement', 'owner'],
+        properties: { requirement: objectRefJsonSchema, owner: { type: 'string', minLength: 1 } } },
+      objectParameters: { requirement: 'InformationRequirement' }, submissionCriteria: [
+        { function: 'RefersTo', arguments: { subject: input('requirement'), property: lit('owner'), actual: input('owner') },
+          message: 'Owner must match the requirement' }],
+      rules: [
+        { op: 'createObject', object: { type: 'OperationalResponse', id: inputPath('requirement','id') },
+          properties: { id: inputPath('requirement','id'), requirementId: inputPath('requirement','id'),
+            owner: input('owner'), status: lit('monitoring'), episode: lit(0),
+            condition: lit('pending'), measure: lit('等待首次评估'), outcome: lit('pending') } },
+        { op: 'addLink', link: 'ResponseRequirement',
+          from: { type: 'OperationalResponse', id: inputPath('requirement','id') },
+          to: { type: 'InformationRequirement', id: inputPath('requirement','id') } },
+      ],
+      result: { type: 'OperationalResponse', id: inputPath('requirement','id') },
+    },
+    {
+      apiName: 'ArchiveOperationalResponse', description: 'Archive a response after monitoring ends',
+      parameters: { type: 'object', additionalProperties: false, required: ['response','expectedRevision'],
+        properties: { response: objectRefJsonSchema, expectedRevision: { type: 'integer', minimum: 1 } } },
+      objectParameters: { response: 'OperationalResponse' }, submissionCriteria: [
+        { function: 'RefersTo', arguments: { subject: input('response'), property: lit('condition'), actual: lit('closed') },
+          message: 'Close monitoring before archival' }],
+      rules: [{ op: 'editObject', object: input('response'), expectedRevision: input('expectedRevision'),
+        properties: { status: lit('archived') } }],
+      result: { type: 'OperationalResponse', id: inputPath('response','id') },
+    },
+    {
+      apiName: 'RegisterShuttleRoute', description: 'Register a versioned route for an affected transfer',
+      parameters: { type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', minLength: 1 }, transfer: objectRefJsonSchema, routeDigest: snapshotSchema,
+          provider: { type: 'string', enum: ['OSRM','synthetic'] }, meters: { type: 'integer', minimum: 0 },
+          seconds: { type: 'integer', minimum: 0 }, plannedAt: { type: 'string', format: 'date-time' },
+        },
+        required: ['id','transfer','routeDigest','provider','meters','seconds','plannedAt'],
+      },
+      objectParameters: { transfer: 'TransferLeg' }, submissionCriteria: [],
+      rules: [
+        { op: 'createObject', object: { type: 'RouteImpact', id: input('id') }, properties: {
+          id: input('id'), transferId: inputPath('transfer','id'), routeDigest: input('routeDigest'),
+          provider: input('provider'), meters: input('meters'), seconds: input('seconds'), plannedAt: input('plannedAt'),
+          event: lit('Registered'), sequence: lit(0), phase: lit('monitor'), status: lit('pending'),
+        } },
+        { op: 'addLink', link: 'ImpactTransfer', from: { type: 'RouteImpact', id: input('id') },
+          to: { type: 'TransferLeg', id: inputPath('transfer','id') } },
+      ],
+      result: { type: 'RouteImpact', id: input('id') },
+    },
+    { apiName: 'RecordRouteImpact', description: 'Persist the response derived from current observations',
+      objectParameters: { impact: 'RouteImpact' }, submissionCriteria: [], parameters: impactParameters,
+      function: 'EvaluateRouteImpact' },
+    {
+      apiName: 'ArchiveRouteImpact', description: 'Retire a registered route after monitoring ends',
+      parameters: { type: 'object', additionalProperties: false, required: ['impact', 'expectedRevision'],
+        properties: { impact: objectRefJsonSchema, expectedRevision: { type: 'integer', minimum: 1 } } },
+      objectParameters: { impact: 'RouteImpact' }, submissionCriteria: [
+        { function: 'RefersTo', arguments: { subject: input('impact'), property: lit('phase'), actual: lit('closed') },
+          message: 'Monitoring must have ended' }],
+      rules: [{ op: 'editObject', object: input('impact'), expectedRevision: input('expectedRevision'),
+        properties: { status: lit('archived') } }],
+      result: { type: 'RouteImpact', id: inputPath('impact','id') },
+    },
+    {
+      apiName: 'OpenInformationRequirement', description: 'Start monitoring one question for a transfer',
+      parameters: { type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', minLength: 1 }, transfer: objectRefJsonSchema,
+          question: { type: 'string', minLength: 1 }, owner: { type: 'string', minLength: 1 },
+          source: { type: 'string', minLength: 1 }, fallback: { type: 'string', minLength: 1 },
+          maxAgeSeconds: { type: 'integer', minimum: 1 }, deadline: { type: 'string', format: 'date-time' },
+        },
+        required: ['id', 'transfer', 'question', 'owner', 'source', 'fallback', 'maxAgeSeconds', 'deadline'],
+      },
+      objectParameters: { transfer: 'TransferLeg' }, submissionCriteria: [],
+      rules: [
+        { op: 'createObject', object: { type: 'InformationRequirement', id: input('id') },
+          properties: { id: input('id'), transferId: inputPath('transfer', 'id'),
+            question: input('question'), owner: input('owner'), source: input('source'),
+            fallback: input('fallback'), maxAgeSeconds: input('maxAgeSeconds'),
+            deadline: input('deadline'), status: lit('missing') } },
+        { op: 'addLink', link: 'RequirementTransfer',
+          from: { type: 'InformationRequirement', id: input('id') },
+          to: { type: 'TransferLeg', id: inputPath('transfer', 'id') } },
+      ],
+      result: { type: 'InformationRequirement', id: input('id') },
+    },
+    {
+      apiName: 'AssessInformationRequirement', description: 'Bind the current evidence and next check to a revision',
+      parameters: { type: 'object', additionalProperties: false,
+        properties: {
+          requirement: objectRefJsonSchema, expectedRevision: { type: 'integer', minimum: 1 },
+          status: { type: 'string', enum: ['missing', 'satisfied', 'expired', 'conflict', 'cancelled'] },
+          evidenceDigest: snapshotSchema, validUntil: { type: 'string', format: 'date-time' },
+          nextCheck: { type: 'string', format: 'date-time' },
+        },
+        required: ['requirement', 'expectedRevision', 'status', 'evidenceDigest', 'validUntil', 'nextCheck'],
+      },
+      objectParameters: { requirement: 'InformationRequirement' }, submissionCriteria: [],
+      rules: [{ op: 'editObject', object: input('requirement'), expectedRevision: input('expectedRevision'),
+        properties: { status: input('status'), evidenceDigest: input('evidenceDigest'),
+          validUntil: input('validUntil'), nextCheck: input('nextCheck') } }],
+      result: { type: 'InformationRequirement', id: inputPath('requirement', 'id') },
+    },
     // ----- Event & Global Assets -----
     {
       apiName: 'CreateEvent',
