@@ -1,3 +1,4 @@
+from hashlib import sha256
 from io import BytesIO
 import json
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.opensky import positions
+from app.store import dump
 
 PATH = "/api/events/golf-demo/routes"
 BODY = {"origin": {"latitude": 22.3155, "longitude": 113.9362},
@@ -31,7 +33,9 @@ def test_route_scope_and_endpoint(client, monkeypatch):
         opener.assert_not_called()
 
 
-def test_route_geometry_and_no_traffic(client):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_route_geometry_and_no_traffic(client, monkeypatch, enabled):
+    monkeypatch.setattr(client.app.state, "storm_enabled", enabled, raising=False)
     line = [[113.9362, 22.3155], [114.1721, 22.2953]]
     route = {"distance": 32335.2, "duration": 1813.4, "geometry": {"type": "LineString", "coordinates": line}}
     with patch("app.route_planner.build_opener") as opener:
@@ -42,7 +46,10 @@ def test_route_geometry_and_no_traffic(client):
         assert send.call_args.args[0].startswith("http://127.0.0.1:15051/route/v1/driving/113.936200,22.315500;")
         assert response.headers["cache-control"] == "private, no-store"
         assert response.json()["traffic"] is False
-        assert response.json()["routes"] == [{"coordinates": line, "meters": 32335.2, "seconds": 1814}]
+        expected = {"coordinates": line, "meters": 32335.2, "seconds": 1814}
+        if enabled:
+            expected["digest"] = sha256(dump(expected).encode()).hexdigest()
+        assert response.json()["routes"] == [expected]
         send.return_value = BytesIO(b'{"code":"Ok","routes":[]}')
         assert client.post(PATH, json=BODY).status_code == 503
         send.side_effect = HTTPError("http://localhost", 400, "NoRoute", {}, None)
