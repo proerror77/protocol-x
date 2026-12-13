@@ -7,16 +7,30 @@
 <link rel="stylesheet" href="/maps/terrain.css">
 <link rel="stylesheet" href="/ui/desk.css">
 <script defer src="/lib/leaflet.js"></script>
-<script type="module" src="/ui/desk.js"></script>
+<script type="module" src="/ui/command.js"></script>
+<link rel="stylesheet" href="/ui/command.css">
 </head>
 <body>
 <header>
   <h1><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="18" cy="18" r="13"/><path d="M18 0v9M18 27v9M0 18h9M27 18h9"/><path d="M11 24l7-16 7 16-7-4z" fill="currentColor"/></svg>TOC</h1>
   <strong>香港接驳</strong><span class="flag">隔离演练</span>
+  <button id="team" hidden>人员通信</button>
   <div class="status"><span id="health" role="status">同步中</span><time id="clock"></time></div>
   <button id="sync" title="刷新数据" aria-label="刷新数据">↻</button>
 </header>
 <main>
+  <section id="command" hidden aria-label="人员与通信">
+    <div class="bar"><b id="connection">演练频道</b><button id="collapse" aria-label="收起人员">×</button></div>
+    <small id="version"></small><strong id="handoffState"></strong>
+    <div id="roster"></div>
+    <div class="bar"><b id="contact"></b><a id="fieldLink" target="_blank" rel="noopener" hidden>打开现场端 ↗</a></div>
+    <p id="handoffNote"></p><div id="handoff"></div>
+    <div id="thread" aria-live="polite"></div>
+    <form id="chat"><input id="compose" maxlength="600" autocomplete="off" placeholder="发送演练消息" aria-label="演练消息" required><button>发送</button></form>
+    <div id="feedback" role="status"></div>
+    <div class="bar"><button id="listen">接听</button><button id="talk" disabled>按住对讲</button></div>
+    <small id="audioState">本机演练 · 语音未连接</small>
+  </section>
   <section id="flat" aria-label="二维地图"></section>
   <section id="globe" class="terrain-host" aria-label="三维地图" hidden></section>
   <div id="controls">

@@ -259,6 +259,11 @@ function render() {
   const body=$('content');
   body.replaceChildren();
   $('now').setAttribute('aria-pressed',!past);
+  const blocked=Boolean(past || !snapshot);
+  if (blocked!==document.body.classList.contains('reviewing')) {
+    document.body.classList.toggle('reviewing',blocked);
+    window.dispatchEvent(new Event('commandvisibility'));
+  }
   const events=timeline(t);
   $('events').replaceChildren(...events.map(event=>{
     const btn=button(event.title,()=>{
@@ -304,7 +309,7 @@ function render() {
     }
     for(const member of snapshot.members) body.append(group(member.callsign,pair('角色',member.role==='driver'?'司机':member.role),
       pair('成员状态',member.suspended?'暂停':'已登记')));
-    for(const row of t?.receipts||[]) body.append(group('Protocol X · 设备收到',text('p',time(row.receivedAt,true)+' · 任务 v'+row.taskRevision)));
+    for(const row of t?.receipts||[]) body.append(group((row.client||'Protocol X')+' · 设备收到',text('p',time(row.receivedAt,true)+' · 任务 v'+row.taskRevision)));
     return;
   }
   if (!t) {body.append(text('p','当前范围没有可见任务'));return;}
@@ -382,6 +387,7 @@ async function sync() {
     $('health').textContent='Foundry · 已断开';
   } finally { loading=false; }
 }
+window.addEventListener('taskchange',sync);
 $('sync').onclick=sync;
 function tick() {
   $('clock').textContent=time(Date.now())+' HKT';

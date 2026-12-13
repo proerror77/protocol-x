@@ -17,7 +17,8 @@ from app.travel_actions import NoRedirect
 
 ROOT = Path(__file__).resolve().parents[1]
 EVENT = 'hk-exercise'
-GATEWAY = 'http://127.0.0.1:18480'
+DRILL = os.environ.get('TOC_HANDOFF_DRILL') == '1'
+GATEWAY = 'http://127.0.0.1:18490' if DRILL else 'http://127.0.0.1:18480'
 FIELDS = {
     'TransferLeg': 'title eventId driverId vehicleId passengers originSiteId destinationSiteId dispatchState pickupAt',
     'Site': 'name latitude longitude kind',
@@ -29,6 +30,13 @@ FIELDS = {
     'InformationRequirement': 'question owner status deadline',
     'TransferDecision': 'name state approvedAt outcome',
 }
+
+
+if DRILL:
+    FIELDS['TransferLeg'] += ' pendingDriverId'
+    FIELDS['FieldReceipt'] += ' endpointId'
+    FIELDS['OperatorEndpoint'] = 'membershipId suspended client'
+    FIELDS['ChannelMessage'] = 'senderActor channel body sentAt'
 
 
 def read(url, token=None, payload=None):
@@ -45,9 +53,11 @@ def read(url, token=None, payload=None):
 def query(kind, **filters):
     fields = FIELDS[kind].split()
     args = dict(type=kind, limit=50, select=fields, **filters)
+    if kind == 'ChannelMessage':
+        args.update(limit=100, orderBy=[dict(property='sentAt', direction='desc')])
     data = read(GATEWAY + '/ontology/query', os.environ['EIGOS_DEV_TOKEN'],
                 {'ontology': 'TocOperations', 'query': args})
-    if data.get('cursor'):
+    if data.get('cursor') and kind != 'ChannelMessage':
         raise ValueError('Exercise capacity exceeded')
     return [dict(id=obj['ref']['id'], revision=obj['revision'],
                  **{key: obj['properties'][key] for key in fields if key in obj['properties']})
@@ -83,6 +93,11 @@ def snapshot():
             task.update(log=log.result(), receipts=receipts.result(), requirements=requirements.result(),
                         decisions=decisions.result())
     for task in tasks:
+        if DRILL:
+            from .command import source_label
+            for row in task['receipts']:
+                row['client'] = source_label(row)
+                row.pop('endpointId', None)
         for decision in task['decisions']:
             outcome = decision.get('outcome')
             if outcome:
@@ -137,6 +152,12 @@ def create_app():
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             raise HTTPException(503, 'Foundry 数据不可用，请检查隔离环境') from None
 
+    if DRILL:
+        from .command import register
+        from .radio import register_radio
+        register_radio(app)
+        register(app, query, read, GATEWAY)
+
     sky = OpenSky()
 
     @app.get('/api/opensky')
@@ -177,4 +198,4 @@ if __name__ == '__main__':
     import uvicorn
     if not os.environ.get('EIGOS_DEV_TOKEN') or not os.environ.get('TOC_EXERCISE_RELEASE'):
         raise SystemExit('Set isolated Foundry token and pinned release')
-    uvicorn.run(create_app(), host='127.0.0.1', port=8456, access_log=False)
+    uvicorn.run(create_app(), host='127.0.0.1', port=8457 if DRILL else 8456, access_log=False)

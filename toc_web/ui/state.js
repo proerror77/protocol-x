@@ -28,7 +28,7 @@ export function timeline(task) {
     title:({assigned:'任务分配',acknowledged:'人员接单',completed:'任务完成',declined:'拒绝接单',cancelled:'任务取消'})[step.newState] || step.newState,
     note:'任务状态变更 · ' + step.action});
   for (const item of task.receipts) rows.push({id:'receipt-'+item.id,at:item.receivedAt,title:'设备收到',
-    note:'设备确认接收 v' + item.taskRevision + '，人员接单需另行确认。'});
+    note:(item.client||'设备')+' 确认接收 v' + item.taskRevision + '，人员接单需另行确认。'});
   for (const item of task.decisions) {
     rows.push({id:'decision-'+item.id,at:item.approvedAt,title:'方案批准',note:item.name});
     if (item.outcome) rows.push({id:'outcome-'+item.id,at:item.outcome.reviewedAt,title:'结果复盘',note:item.outcome.lesson});
