@@ -15,7 +15,12 @@ const minutes=n=>n*60000;
 const role='exercise-reviewer';
 const reviewer=()=>Access.load(db,{owner:role,scopes:['ontology:read','ontology:write']});
 
-async function route(w,revision) {
+async function route(w,revision,departures) {
+  if(process.env.TOC_LAYER_PIPELINE==='1') {
+    const assessment=await bindings.functions.invoke(w.model,'AssessShuttleExposure',{transfer:task,revision,departures},
+      {principal:w.actor.principal,objects:w.graph,signal:AbortSignal.timeout(8000)});
+    return {...assessment,digest:assessment.routeDigest};
+  }
   const result=await bindings.functions.invoke(w.model,'PlanShuttleRoute',{transfer:task,revision},
     {principal:w.actor.principal,objects:w.graph,signal:AbortSignal.timeout(6000)});
   return result.routes[0];
@@ -25,7 +30,7 @@ function active(leg,revision) {
   check(p.eventId===event.id && p.sourceSystem==='synthetic' && leg.revision===revision &&
     p.dispatchState==='acknowledged' && !p.pendingDriverId,'任务版本、接单或交接状态已变化，请重新分析');
 }
-async function contextFor(w,revision) {
+async function contextFor(w,revision,road) {
   const prior=await w.graph.follow(task,'decisions');
   const history=prior.filter(d=>d.properties.state==='verified' && Number.isFinite(d.properties.outcome?.actualMetrics?.deltaMinutes));
   const margin=Math.max(0,...history.map(d=>d.properties.outcome.actualMetrics.deltaMinutes));
@@ -35,11 +40,8 @@ async function contextFor(w,revision) {
   check(!prior.some(d=>d.properties.state==='pending_observation' &&
     d.properties.judgment?.expectedMetrics?.taskRevision===revision),'已有待回报决策，请先核实');
   const evidence=[...requirements.items,...prior].map(x=>[x.ref.type,x.ref.id,x.revision]);
-  if(process.env.TOC_LAYER_PIPELINE==='1') {
-    const board=await bindings.functions.invoke(w.model,'ReadMapLayers',{},{
-      principal:w.actor.principal,objects:w.graph,signal:AbortSignal.timeout(6000)});
-    // This is a road shuttle. Airspace is informational and cannot approve or block it.
-    for(const row of board.frames.filter(f=>['weather','nowcast','tak'].includes(f.id))) {
+  if(road.evidence) {
+    for(const row of road.evidence) {
       evidence.push(['MapLayerFrame',row.id,row.revision,row.status,row.digest]);
       const name={weather:'天气实测',nowcast:'降雨预报',tak:'人员位置'}[row.id];
       if(row.status!=='fresh') questions.push(name+'缺少有效数据，需核实');
@@ -53,14 +55,17 @@ async function contextFor(w,revision) {
 async function prepare(w,input,leg) {
   const {readyIn,deadlineIn,buffer,nonce}=input;
   active(leg,input.revision);
-  const road=await route(w,leg.revision);
-  const expectedMinutes=Math.ceil(road.seconds/60);
   const now=Date.now();
+  const departures=[0,buffer].map(extra=>iso(now+minutes(readyIn+extra)));
+  const road=await route(w,leg.revision,departures);
+  const expectedMinutes=Math.ceil(road.seconds/60);
   const options=[];
   const reviews=[];
-  const {margin,history,questions,fingerprint}=await contextFor(w,leg.revision);
+  const {margin,history,questions,fingerprint}=await contextFor(w,leg.revision,road);
   for(const [code,extra] of [['A',0],['B',buffer]]) {
-    const pickupAt=iso(now+minutes(readyIn+extra));
+    const pickupAt=departures[options.length];
+    const rain=road.windows?.[options.length];
+    if(rain && rain.coverage<100)questions.push(code+' 方案部分路段或时段缺少降雨预报');
     const key='desk-'+nonce+'-'+code;
     const draft=await scenarios.create(await access(),w.model,{name:'接驳出发窗口 '+code,requestId:key,ttlSeconds:900});
     const overlay=await scenarios.view(await access(),w.model,draft.id);
@@ -74,14 +79,16 @@ async function prepare(w,input,leg) {
     assert.equal(review.objects[0].ref.id,task.id);
     assert.equal(Date.parse(review.objects[0].after.pickupAt),Date.parse(pickupAt));
     reviews.push(review);
-    options.push({code,id:review.id,revision:review.revision,snapshot:review.snapshot,pickupAt,
+    options.push({code,...(rain?{rain}:{}),id:review.id,revision:review.revision,snapshot:review.snapshot,pickupAt,
       arrival:iso(Date.parse(pickupAt)+minutes(expectedMinutes)),extra,
       spare:deadlineIn-readyIn-extra-expectedMinutes-margin});
   }
   active(await w.graph.read(task),leg.revision);
   const preferred=options[1].spare>=0?'B':options[0].spare>=0?'A':null;
   return {taskId:task.id,revision:leg.revision,driverId:leg.properties.driverId,release:w.model.release,
-    asOf:iso(now),expires:iso(now+minutes(5)),deadline:iso(now+minutes(deadlineIn)),routeDigest:road.digest,
+    ...(road.evidence?{sources:road.evidence}:{}),
+    asOf:iso(now),expires:iso(Math.min(now+minutes(5),...(road.evidence||[])
+      .filter(r=>['fresh','degraded'].includes(r.status)).map(r=>Date.parse(r.expiresAt)))),deadline:iso(now+minutes(deadlineIn)),routeDigest:road.digest,
     expectedMinutes,meters:road.meters,options,preferred,questions,margin,priorCount:history.length,fingerprint,
     inputs:{readyIn,deadlineIn,buffer},
     recall:reviews[0].decisionMemory?.prior?.length||0};
@@ -95,8 +102,9 @@ async function approve(w,input,leg) {
   const other=plan.options.find(o=>o.code!==selection);
   check(chosen && other && chosen.spare>=0,'方案超出到达窗口，须调整约束');
   check(Date.now()<Date.parse(plan.expires),'方案已过期，请重新分析');
-  check((await route(w,leg.revision)).digest===plan.routeDigest,'路网结果有变化，请重新分析');
-  const current=await contextFor(w,leg.revision);
+  const road=await route(w,leg.revision,plan.options.map(o=>o.pickupAt));
+  check(road.digest===plan.routeDigest,'路网结果有变化，请重新分析');
+  const current=await contextFor(w,leg.revision,road);
   check(current.fingerprint===plan.fingerprint,'现场证据或复盘已变化，请重新分析');
   const actor=await reviewer();
   const review=await scenarios.inspectReview(actor,w.model,chosen.id);

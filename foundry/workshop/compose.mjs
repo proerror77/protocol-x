@@ -52,7 +52,14 @@ export async function compose(engine, root, dir) {
   const layers=process.env.TOC_LAYER_PIPELINE==='1';
   if(layers) {
     if(!routes||process.env.TOC_MACHINERY!=='1') throw Error('Layer profile requires the synthetic Machinery installation');
-    doc.version='3.5.0';
+    doc.version='3.6.0';
+    const assess=structuredClone(doc.functionTypes.find(f=>f.apiName==='PlanShuttleRoute'));
+    assess.apiName='AssessShuttleExposure';
+    assess.description='Compare two departure times against a single road route and published rainfall grid';
+    delete assess.parameters.properties.via;
+    assess.parameters.properties.departures={type:'array',minItems:2,maxItems:2,items:{type:'string',format:'date-time'}};
+    assess.parameters.required.push('departures');
+    doc.functionTypes.push(assess);
     (await import('./layer-model.mjs')).addLayers(doc,(await engine('packages/ontology/process-definition')).addProcessLogs);
   }
   const model = new Ontology(doc);
@@ -62,8 +69,12 @@ export async function compose(engine, root, dir) {
   const extensions = await readFile(resolve(root,'workshop/decisions.mjs'),'utf8');
   const overlays = drill ? ['handoff-handler.js'] : [];
   if (routes) overlays.push('route-handler.js');
-  if(layers) overlays.push('layer-handler.js');
+  if(layers) overlays.push('layer-handler.js','exposure-handler.js');
   const code = await Promise.all(overlays.map(file=>readFile(resolve(root,'workshop',file),'utf8')));
+  if(layers) {
+    const {sampleShuttleRain}=await import('./exposure.mjs');
+    code.push('\n'+sampleShuttleRain.toString()+'\n');
+  }
   const registration = drill ? extensions.replace('  return base;',()=>code.join('')+'\n  return base;') : extensions;
   const module = implementation.replace('export async function register()', 'async function registerBase()') + '\n' + registration;
   manifest.implementation.sha256 = createHash('sha256').update(module).digest('hex');

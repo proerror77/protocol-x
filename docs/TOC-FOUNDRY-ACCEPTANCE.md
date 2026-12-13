@@ -174,3 +174,13 @@ node --import tsx "$TOC_HOME/foundry/workshop/machinery-worker.mjs"
 地图的四行分别表示气象实测、降雨临近预报、航空、人员定位的来源批次。单个测站和航班在批次内。map-feed 捕获 InputSnapshot，map-layer-frames 检查主键、来源枚举、状态、合成标记、摘要格式、载荷和行数。索引完成后通过 ReadMapLayers 读回 MapLayerFrame，核实摘要并写入本地发布回执。采集停止时，读取函数按有效期隐藏过期数据。Machinery 状态记录和 Automate 通知依赖新批次和 Worker 推进，不保证采集进程完全停机时也产生来源事件。
 
 在引擎目录运行 `node --import tsx "$TOC_HOME/foundry/workshop/verify-layers.mjs"`，核对当前 release、输入快照标识、构建、索引、四个对象版本与摘要、状态日志、四条通知规则及原任务版本。隔离副本验收保留 v11，实测天气降级后恢复、人员定位过期。自动化只产生站内通知。天气、预报和人员证据变化使旧研判上下文失效，航空只供接驳人员参考。旧 release 的评测不作为新版本结果。
+
+## 3.6.0 沿途降雨与出发窗口
+
+在本机演练复制库 toc_exposure_v11 中执行图层升级，沿用原 schema、独立的工作目录和新的 release。先运行 layer-indexer.mjs --once，核实 verify-layers.mjs 的构建与原任务版本。此功能只在启用 TOC_LAYER_PIPELINE 的演练安装生效。不要把演练凭据或数据库接到正式服务。
+
+AssessShuttleExposure 从任务端点调用 PlanShuttleRoute，再读取同一批 ReadMapLayers。按 OSRM 首选路线长度比例估算经过时刻，每段按不超过 100 米的分段取中点。在相应半小时预报网格计算沿线最高降雨量与有数据的里程占比，不叠加各时段雨量。超出网格、时域或缺测的里程不算作零雨量。估算不含实时车速、积水深度或封路结论。时间排序仍按到达余量。
+
+两个出发窗口共用同一路线和证据。气象、降雨、人员的摘要、状态或版本变化后，在下一次同步取消旧方案的选择和审批入口。有效期取五分钟和可用证据到期时间的较早者。审批时在服务端重新计算并检查路线、历史、证据和快照。航空图层不参与接驳决策。
+
+复验时在隔离副本创建一次规则比较，刷新页面读回原会话的两张方案卡。仅在副本发布带合成标记的修正网格，确认旧方案失效，再比较并核对新的雨量。不得批准、合并 Scenario 或产生现场任务。运行 node --test tests/exposure.test.mjs 覆盖跨时段、缺测、零降雨、超时域和来源变化。
