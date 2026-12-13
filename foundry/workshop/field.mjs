@@ -10,14 +10,14 @@ const client = device();
 const expected = Buffer.from('Bearer ' + process.env.TOC_EXERCISE_KEY);
 const routes = '/api/field/events/' + event.id;
 const fail = (status, message) => { throw Object.assign(new Error(message),{http:status}); };
-async function authorized(graph, communication=false) {
+async function authorized(graph, expectedDriver='driver-01') {
   const endpoint = await graph.read(client);
   const member = await graph.read(membership);
   const leg = await graph.read(task);
   if (endpoint.properties.client !== 'protocol_x' || endpoint.properties.suspended !== false ||
       endpoint.properties.membershipId !== membership.id || member.properties.suspended !== false ||
       member.properties.eventId !== event.id || leg.properties.eventId !== event.id ||
-      member.properties.personId !== 'driver-01' || (!communication && leg.properties.driverId !== member.properties.personId)) fail(403,'Binding unavailable');
+      member.properties.personId !== 'driver-01' || (expectedDriver && leg.properties.driverId !== expectedDriver)) fail(403,'Binding unavailable');
   return leg;
 }
 
@@ -26,7 +26,7 @@ async function handle(request) {
   if (token.length !== expected.length || !timingSafeEqual(token,expected)) fail(401,'Invalid exercise session');
   const {actor,model,graph,apply} = await world();
   const communication = drill && request.url === routes + '/messages';
-  const leg = await authorized(graph,communication);
+  const leg = await authorized(graph,communication ? null : 'driver-01');
   const channel = 'desk-driver-01';
   if (communication && request.method === 'GET') {
     const result = await graph.query({type:'ChannelMessage',where:{eventId:event.id,subjectTransferLegId:task.id,channel},
@@ -62,7 +62,16 @@ async function handle(request) {
     await bindings.actions.apply(actor,model,'ReleaseToDriver',{transfer:task,expectedRevision:body.revision,
       previousDriver:{type:'Person',id:'driver-01'},driver:{type:'Person',id:body.candidate},
       driverMembership:{type:'EventMembership',id:event.id+':'+body.candidate}},id,
-      async tx=>{await authorized(new Objects(db,model,actor,tx));});
+      async tx=>{
+        // The engine calls this hook both before and after applying the edit.
+        const checked=await authorized(new Objects(db,model,actor,tx),null);
+        const {driverId,dispatchState,pendingDriverId}=checked.properties;
+        const before=checked.revision===body.revision && driverId==='driver-01'
+          && dispatchState==='acknowledged' && pendingDriverId===body.candidate;
+        const after=checked.revision===body.revision+1 && driverId===body.candidate
+          && dispatchState==='assigned' && !pendingDriverId;
+        if(!before && !after) fail(409,'Review handoff');
+      });
     return {id};
   }
   if (request.url === routes + '/received') {
