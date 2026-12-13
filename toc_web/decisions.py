@@ -53,6 +53,8 @@ class Verification(Report):
 def adapter(operation,**fields):
     env={k:os.environ[k] for k in ('PATH','HOME','DATABASE_URL','EIGOS_PG_SCHEMA','EIGOS_SOLUTION_MANIFEST',
                                   'TOC_MACHINERY','TOC_EXERCISE_RELEASE','TOC_HANDOFF_DRILL','TOC_ROUTE_REVIEW')}
+    if os.environ.get('TOC_LAYER_PIPELINE')=='1':
+        env['TOC_LAYER_PIPELINE']='1'
     script=Path(os.environ['TOC_HOME'])/'foundry/workshop/decision-desk.mjs'
     try:
         result=subprocess.run(['node','--import','tsx',str(script)],cwd=os.environ['ENGINE'],env=env,

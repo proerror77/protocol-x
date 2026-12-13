@@ -1,3 +1,5 @@
+import {mountGovernance} from './governance.js';
+import {frameAt,exposure,raster,forecastControl} from './nowcast.js';
 import {createLayers} from './layers.js';
 import {initialOpacity,restoreLayers,preset,freshPoints,activeRadar} from './overlay-state.js';
 import {googleControls,linkedPerson,markerButton,markerCaption} from './map-tools.js';
@@ -39,6 +41,7 @@ const {layers,opacity}=preferences;
 const enabled=k=>layers[k]&&opacity[k]>0;
 const providers={
   sky:{url:'/api/opensky',active:()=>enabled('sky')},
+  forecast:{url:'/api/nowcast',active:()=>enabled('forecast')},
   weather:{url:'/api/weather',active:()=>enabled('weather')||enabled('radar')},
 };
 const feed=name=>providers[name].value||{status:'idle'};
@@ -49,7 +52,7 @@ function resetSource(source) {
   source.value=null;
 }
 async function refreshSource(source) {
-  if(!snapshot||past||!source.active()||source.request||Date.now()<source.next)return;
+  if(!snapshot||snapshot.layers||past||!source.active()||source.request||Date.now()<source.next)return;
   const request=source.request=new AbortController();
   try {
     const r=await fetch(source.url,{signal:AbortSignal.any([request.signal,AbortSignal.timeout(12500)]),cache:'no-store'});
@@ -61,7 +64,7 @@ async function refreshSource(source) {
   } finally {
     if(source.request===request) {
       source.request=null;
-      source.next=Date.now()+Math.max(15,source.value?.retry_in||90)*1000;
+      source.next=Date.now()+Math.max(3,source.value?.retry_in||90)*1000;
       drawPins();
     }
   }
@@ -94,7 +97,7 @@ function toggleDock(show) {
   if(changed) window.dispatchEvent(new CustomEvent('toc-layers',{detail:{show}}));
   document.querySelector('[data-tab=layers]').setAttribute('aria-pressed',show);
   $('layerBadge').setAttribute('aria-expanded',show);
-  if(show) {drawPins();refreshSources();}
+  if(show) {drawPins();refreshSources();refreshEvidence(true);}
 }
 function applyLayers(key,value,layer) {
   if(key==='base') {
@@ -110,12 +113,65 @@ function applyLayers(key,value,layer) {
     if(value&&opacity[key]===0)opacity[key]=initialOpacity[key];
   }
   storeLayers();
-  for(const src of Object.values(providers))if(!src.active())resetSource(src);
+  if(!snapshot?.layers)for(const src of Object.values(providers))if(!src.active())resetSource(src);
   if(['preset','labels','route'].includes(key)||layer==='route')drawLine();
   drawPins();refreshSources();
 }
 const updateLayers=createLayers($('layerDock'),{onChange:applyLayers,onClose:()=>toggleDock(false),
   onPreset:name=>applyLayers('preset',name)});
+const governanceSlot=text('div','');
+$('layerDock').querySelector('.lm-presets').after(governanceSlot);
+governanceSlot.hidden=true;
+const showEvidence=mountGovernance(governanceSlot);
+let checking=false,checkAt=0,proof;
+async function refreshEvidence(force=false) {
+  governanceSlot.hidden=!snapshot?.layers;
+  if(!snapshot?.layers||past||$('layerDock').hidden)return;
+  if(proof?.runId!==snapshot.layers.runId)showEvidence(null);
+  else showEvidence(proof);
+  if(checking||(!force&&Date.now()<checkAt))return;
+  checking=true;
+  try {
+    const res=await fetch('/api/layer-evidence',{cache:'no-store',signal:AbortSignal.timeout(12000)});
+    const result=await res.json();
+    proof=res.ok && result.release===snapshot?.release && result.runId===snapshot?.layers?.runId ? result:null;
+  } catch {proof=null;}
+  finally {
+    checking=false;checkAt=Date.now()+(proof?15000:3000);
+    showEvidence(proof);
+  }
+}
+let interval=0,forecastImage,forecastLayer,previousGrid,previousLine,previousFrame,stats;
+const showForecast=forecastControl($('forecastPanel'),i=>{interval=i;drawPins();},focus);
+function updateForecast(visible,now) {
+  const grid=feed('forecast');
+  const frame=visible&&enabled('forecast')?frameAt(grid,interval,now):null;
+  const line=enabled('route')?route?.line:null;
+  if(previousFrame!==frame||previousLine!==line) {
+    stats=exposure(grid,frame,line);
+    previousLine=line;
+  }
+  if(previousFrame!==frame || previousGrid!==grid) {
+    if(forecastLayer)map.removeLayer(forecastLayer);
+    forecastLayer=null;
+    forecastImage=frame?raster(grid,frame):null;
+    if(forecastImage) {
+      const {south,west,north,east,flat}=forecastImage;
+      forecastLayer=L.imageOverlay(flat,[[south,west],[north,east]],{
+        opacity:opacity.forecast,interactive:false,zIndex:3,className:'forecast-grid',
+        attribution:'香港天文台 · 降雨临近预报'}).addTo(map);
+    }
+    previousFrame=frame;previousGrid=grid;
+  }
+  if(forecastLayer)forecastLayer.setOpacity(opacity.forecast);
+  showForecast(grid,interval,stats,now,Boolean(visible&&enabled('forecast')));
+  const indicator=$('routeRain');
+  if(indicator) {
+    indicator.hidden=!frame||!stats;
+    if(!indicator.hidden)indicator.textContent='预报至 '+time(frame.end*1000).slice(0,5)+' · '+
+      (stats.maximum===null?'沿线暂无覆盖':'沿线最高 '+stats.maximum+' mm · 覆盖 '+stats.coverage+'%');
+  }
+}
 $('layerBadge').onclick=()=>toggleDock($('layerDock').hidden);
 window.addEventListener('keydown',e=>{if(e.key==='Escape')toggleDock(false);});
 window.addEventListener('toc-contact',()=>toggleDock(false));
@@ -130,12 +186,12 @@ function paintLayers(items,radar) {
     note[air.status]||(air.aircraft?.length?'观测已过期':'暂无观测');
   const stations=items.filter(i=>i.layer==='weather');
   const obs=stations.length?Math.max(...stations.map(i=>i.observed)):0;
-  const weatherNote=obs?'香港天文台 · '+time(obs*1000):note[weather.status]||'暂无有效观测';
+  const weatherNote=obs?'香港天文台 · '+time(obs*1000)+(weather.layerStatus==='degraded'?' · 已降级':''):note[weather.status]||'暂无有效观测';
   const radarNote=weather.radar?.status==='disabled'?'未配置':radarFailure?'瓦片部分不可用':radar?'RainViewer · '+time(weather.radar.time*1000):
     note[weather.radar?.status]||'无有效帧';
   const visible=snapshot&&!past;
   $('layerBadge').hidden=!visible;
-  if(!visible){toggleDock(false);return;}
+  if(!visible){toggleDock(false);proof=null;showEvidence(null);return;}
   const labels=[];
   if(enabled('tak'))labels.push('人员 '+counts.tak);
   if(enabled('sky'))labels.push((air.status==='synthetic'?'演练飞机 ':'飞机 ')+counts.sky);
@@ -148,7 +204,9 @@ function paintLayers(items,radar) {
   if($('layerDock').hidden)return;
   const warnings=weather.time && now-weather.time<1800 ? weather.warnings||[]:[];
   updateLayers({layers,opacity,base:street?'street':'satellite',counts,notes:{
-    tak:sourceLabels[tak.state],sky:skyNote,weather:weatherNote,radar:radarNote},
+    tak:sourceLabels[tak.state]+(tak.layerStatus==='expired'?' · 已过期':tak.layerStatus==='unavailable'?' · 不可用':''),sky:skyNote,weather:weatherNote,radar:radarNote,
+    forecast:forecastImage?time(feed('forecast').issued*1000)+' 发布'+(feed('forecast').status==='cached'?' · 缓存':''):
+      ({loading:'载入中',unavailable:'暂不可用',idle:'等待读取'})[feed('forecast').status]||'预报已过期'},
     warnings,condition:weather.time&&now-weather.time<1800?weather.condition:null});
   const key=JSON.stringify([!!mapConfig.googleBrowserKey,origin,target,via]);
   if(key!==lastGoogle&&$('googleLayerSlot')) {
@@ -306,8 +364,9 @@ function drawPins() {
     items.push({...item,layer:'weather',color:item.rain>0?'#92f9a5':'#99ddff'});
   const radar=visible&&enabled('radar')?radarTemplate(activeRadar(feed('weather').radar,now)):'';
   const roads=!street&&layers.streetLabels;
+  updateForecast(visible,now);
   paintLayers(items,radar);
-  const signature=JSON.stringify([items,radar,roads,opacity,layers.labels]);
+  const signature=JSON.stringify([items,radar,roads,opacity,layers.labels,forecastImage?.key]);
   if(signature===markersKey)return;
   markersKey=signature;
   paintRaster(radar,roads);
@@ -330,7 +389,7 @@ function drawPins() {
       .bindTooltip(node,{permanent:layers.labels,direction:'top',opacity:alpha}).on('click',()=>selectPin(item));
   }
   declutter();
-  viewer?.update({items,opacity,labels:layers.labels,streetLabels:roads,radarUrl:radar});
+  viewer?.update({items,opacity,labels:layers.labels,streetLabels:roads,radarUrl:radar,forecastImage});
 }
 async function switchMap(use3d) {
   const prior=$('globe').classList.contains('warming')?null:viewer?.view();
@@ -694,7 +753,7 @@ function render() {
           layers.tak=true;
           await sync();
           fit();
-          flash('已提交合成 CoT · 以地图回读为准');
+          flash(snapshot?.layers?'已提交 CoT · 等待 Pipeline 发布':'已提交合成 CoT · 以地图回读为准');
         } catch {flash('演练定位未确认，请刷新后核对');}
         finally {load.disabled=false;}
       });
@@ -794,6 +853,9 @@ function render() {
         route={...route,...r,requestId:crypto.randomUUID(),line:r.coordinates.map(([x,y])=>[y,x])};
         custom=true; editing=false;planText='';drawLine();fit();render();
       })));
+      const rain=text('button','','rain-summary');
+      rain.id='routeRain';rain.hidden=true;rain.onclick=()=>toggleDock(true);body.append(rain);
+      updateForecast(!past&&!!snapshot,Date.now()/1000);
       body.append(button('查看全线',fit,'primary'),googleControls({origin,destination:target,via},mapConfig.googleBrowserKey));
       const names=(route.streets||[]).map(name=>name.split(' ')[0]);
       if(names.length) body.append(group('行经道路',text('p',names.join(' → '))));
@@ -828,10 +890,23 @@ async function sync() {
     return response.json();
   };
   try {
-    const [data,feed]=await Promise.all([get('/api/situation'),get('/api/tak').catch(()=>({state:'unavailable',entities:[]}))]);
+    const data=await get('/api/situation');
+    const feed=data.layers?{state:'exercise',layerStatus:data.layers.tak.layerStatus,entities:[]}:
+      await get('/api/tak').catch(()=>({state:'unavailable',entities:[]}));
     const changed=JSON.stringify([data.tasks,data.sites,data.members,data.vehicles,data.observations,feed]) !==
       JSON.stringify([snapshot?.tasks,snapshot?.sites,snapshot?.members,snapshot?.vehicles,snapshot?.observations,tak]);
     snapshot=data;tak=feed;syncAt=Date.now();
+    if(data.layers) {
+      for(const [key,src] of Object.entries(providers)) {
+        const next=data.layers[key==='forecast'?'nowcast':key];
+        // Keep the raster stable across polls of the same verified snapshot.
+        if(key==='forecast' && next.runId && src.value?.runId===next.runId &&
+           src.value.layerStatus===next.layerStatus)continue;
+        src.value=next;
+      }
+      tak={state:'exercise',layerStatus:data.layers.tak.layerStatus,entities:[]};
+      refreshEvidence();
+    }
     $('health').textContent='Foundry · '+time(data.captured);
     $('health').classList.remove('bad');
     if(changed) $('tasks').replaceChildren(...snapshot.tasks.map(t=>new Option(t.title,t.id)));
@@ -868,6 +943,7 @@ function tick() {
     if(tab==='scenario'&&expireComparison()) render();
     if(Date.now()-lastProcess>=4000) refreshProcess();
     refreshSources();
+    if(snapshot.layers&&!$('layerDock').hidden)refreshEvidence();
     let expired=false;
     for(const row of task()?.proposals||[]) {
       if(['pending','approved'].includes(row.state) && Date.parse(row.validUntil)<=Date.now()) {

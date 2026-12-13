@@ -20,7 +20,10 @@ from app.travel_actions import HongKongPoint, NoRedirect
 ROOT = Path(__file__).resolve().parents[1]
 EVENT = 'hk-exercise'
 DRILL = os.environ.get('TOC_HANDOFF_DRILL') == '1'
-GATEWAY = 'http://127.0.0.1:' + ('18494' if MACHINERY else '18493' if REVIEW else '18490' if DRILL else '18480')
+GOVERNED = os.getenv('TOC_LAYER_PIPELINE')=='1'
+if GOVERNED and not MACHINERY:
+    raise RuntimeError('Layer pipeline requires the Machinery release')
+GATEWAY = 'http://127.0.0.1:' + ('18495' if GOVERNED else '18494' if MACHINERY else '18493' if REVIEW else '18490' if DRILL else '18480')
 FIELDS = {
     'TransferLeg': 'title eventId driverId vehicleId passengers originSiteId destinationSiteId dispatchState pickupAt',
     'Site': 'name latitude longitude kind',
@@ -62,6 +65,11 @@ def read(url, token=None, payload=None):
         return json.loads(response.read(4_000_000))
 
 
+if GOVERNED:
+    from .layer_feed import LayerFeed
+    feed=LayerFeed(read,GATEWAY)
+
+
 def query(kind, **filters):
     fields = FIELDS[kind].split()
     args = dict(type=kind, limit=50, select=fields, **filters)
@@ -98,7 +106,7 @@ def snapshot():
                 vehicles[item['id']] = item
     with ThreadPoolExecutor(max_workers=4) as pool:
         members = pool.submit(query, 'EventMembership', where={'eventId': EVENT})
-        positions = pool.submit(query, 'TakObservation', where={'eventId': EVENT})
+        positions = pool.submit(feed.published) if GOVERNED else pool.submit(query, 'TakObservation', where={'eventId': EVENT})
         for task in tasks:
             key = task['id']
             log = pool.submit(query, 'TransferLegDispatchStateLog', where={'processId': key})
@@ -141,8 +149,9 @@ def snapshot():
                 }
     if read(GATEWAY + '/health')['ontologyRelease'] != release:
         raise ValueError('Release changed')
-    return dict(release=release, event=EVENT, tasks=tasks, sites=list(sites.values()), vehicles=list(vehicles.values()),
-                members=members.result(), observations=positions.result(), captured=datetime.now(timezone.utc).isoformat())
+    layers=positions.result() if GOVERNED else None
+    return dict(release=release, event=EVENT, layers=layers, tasks=tasks, sites=list(sites.values()), vehicles=list(vehicles.values()),
+                members=members.result(), observations=layers['tak'].get('observations',[]) if GOVERNED else positions.result(), captured=datetime.now(timezone.utc).isoformat())
 
 
 def tak_feed():
@@ -209,11 +218,20 @@ def create_app():
                 return {'state':'unavailable'}
 
     from . import weather
-    weather.register(app)
+    from .nowcast import Nowcast
+    if GOVERNED:
+        app.get('/api/layer-evidence')(feed.evidence)
+        app.get('/api/nowcast')(lambda:feed.view('nowcast'))
+        app.get('/api/weather')(lambda:feed.view('weather'))
+    else:
+        app.get('/api/nowcast')(Nowcast().read)
+        weather.register(app)
     sky = OpenSky()
 
     @app.get('/api/opensky')
     def aircraft():
+        if GOVERNED:
+            return feed.view("sky")
         if MACHINERY and os.environ.get('TOC_DEMO_AIR')=='1' and not sky.event:
             # Explicit fixtures, never a substitution when a real provider fails.
             now=int(datetime.now(timezone.utc).timestamp())
@@ -228,7 +246,7 @@ def create_app():
     @app.get('/api/map-config')
     def map_config():
         # Browser-restricted Embed key only. Never expose the server-side Google Routes key.
-        return dict(googleBrowserKey=os.getenv('TOC_GOOGLE_EMBED_KEY') or None, cotExercise=MACHINERY)
+        return dict(googleBrowserKey=os.getenv('TOC_GOOGLE_EMBED_KEY') or None, cotExercise=MACHINERY, governed=GOVERNED)
 
     if MACHINERY:
         from . import cot_drill
@@ -236,6 +254,9 @@ def create_app():
 
     @app.get('/api/tak')
     def tak():
+        if GOVERNED:
+            frame=feed.view('tak')
+            return dict(state='exercise',entities=[],layerStatus=frame['layerStatus'],runId=frame.get('runId'))
         live=tak_feed()
         return cot_drill.feed() if MACHINERY and live['state']=='disabled' else live
 

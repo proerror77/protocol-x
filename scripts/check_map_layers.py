@@ -7,6 +7,11 @@ with sync_playwright() as p:
     errors=[]
     d.on('pageerror',lambda e: errors.append(str(e)))
     d.goto('http://127.0.0.1:8458/',wait_until='domcontentloaded')
+    if d.request.get('http://127.0.0.1:8458/api/map-config').json().get('governed'):
+        d.locator('#layerBadge').click(timeout=30000)
+        d.locator('details[data-governance] > summary').click()
+        expect(d.locator('details[data-frame]')).to_have_count(4,timeout=20000)
+        d.locator('[data-layer-close]').click()
     d.locator('#scenarioTab').click(timeout=20000)
     d.locator('#decisionMessage').fill('15 分钟后出发')
     d.locator('[data-tab=layers]').click()

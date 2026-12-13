@@ -59,3 +59,11 @@ body.operator #layerBadge,.reviewing #layerBadge,.reviewing #layerDock{display:n
 }
 
 main:has(#layerDock:not([hidden])) #command{visibility:hidden}
+.forecast-panel{padding-bottom:10px}
+.forecast-panel small{font:11px system-ui;color:var(--mute)}
+.forecast-times,.forecast-legend{display:flex;gap:3px;margin-top:7px}
+.forecast-panel button{padding:5px;font-size:11px;flex:1}
+.forecast-legend span{flex:1;border-top:4px solid;text-align:center;font-size:11px}
+.forecast-panel p{font-size:12px;line-height:1.6;color:var(--ink);margin:6px 0 0}
+.forecast-panel button:not(.forecast-times button){margin-top:5px}
+#content .rain-summary{color:var(--sea);font-size:12px;display:block;margin:10px 0}

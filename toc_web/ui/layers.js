@@ -5,6 +5,7 @@ const overlays=[
   ['route','驾驶路线','OSRM','#76f6d9','M3 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0M9 18h7a3 3 0 0 0 0-6H8a3 3 0 0 1 0-6h7'],
   ['sky','航空观测','OpenSky','#8bcaff','M10 10 3 14v2l7-2v4l-2 2v1l4-1 4 1v-1l-2-2v-4l7 2v-2l-7-4V5a2 2 0 0 0-4 0Z'],
   ['weather','天气观测','香港天文台', '#c0d9ff','M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12-1 4.5 4.5 0 0 1 0 9ZM4 4l1 1m4-4v1M1 9h1'],
+  ['forecast','降雨临近预报','香港天文台','#58daca','M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18'],
   ['radar','降雨雷达','RainViewer', '#a4e890','M12 12l7-7M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0'],
 ];
 const el=(tag,cls='',content='')=>{
@@ -115,6 +116,11 @@ export function createLayers(host,{onChange,onClose,onPreset}) {
     range.oninput=()=>{readout();onChange('opacity',range.valueAsNumber/100,key);};
     level.append(el('span','','不透明度'),range,percent);
     row.append(top,level);
+    if(key==='forecast') {
+      const panel=el('div','forecast-panel');
+      panel.id='forecastPanel';
+      row.append(panel);
+    }
     rows.push({key,count,note,source,range,level,readout});
     panel.append(row);
   }

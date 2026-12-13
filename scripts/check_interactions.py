@@ -43,7 +43,7 @@ with sync_playwright() as runtime:
             page.locator('#dim').click()
             page.locator('#fit').click()
         pin=page.locator('#'+host+' .operator-pin[data-operator="driver-'+actor+'"]')
-        pin.click(timeout=12000)
+        pin.click(timeout=60000)  # CoT must pass through the next published batch.
         expect(page.locator('#contact')).to_have_text('HK-'+actor)
         expect(page.locator('#fieldLink')).to_have_attribute('href','/?operator=driver-'+actor)
         print(host,'contact',actor,flush=True)

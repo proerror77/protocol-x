@@ -193,7 +193,7 @@ $('replayCot').onclick=async()=>{
     if(!r.ok) throw Error();
     const data=await r.json();
     status.textContent='CoT 合成演练 · '+data.count+' 条 · '+
-      new Date(data.staleAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Hong_Kong'})+' 到期';
+      new Date(data.staleAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Hong_Kong'})+' 到期 · 以地图发布为准';
     window.dispatchEvent(new Event('taskchange'));
   } catch {status.textContent='观测写入未确认，请刷新现场页核实。';}
   finally {$('replayCot').disabled=false;}

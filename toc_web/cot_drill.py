@@ -55,7 +55,7 @@ def _observation(store, uid, member, when):
 
 def replay(query, read, gateway):
     def checked_release():
-        require(gateway == 'http://127.0.0.1:18494' and os.environ.get('TOC_MACHINERY') == '1'
+        require(gateway == ('http://127.0.0.1:18495' if os.getenv('TOC_LAYER_PIPELINE')=='1' else 'http://127.0.0.1:18494') and os.environ.get('TOC_MACHINERY') == '1'
                 and os.environ.get('TOC_HANDOFF_DRILL') == '1' and os.environ.get('TOC_ROUTE_REVIEW') == '1'
                 and read(gateway + '/health')['ontologyRelease'] == os.environ['TOC_EXERCISE_RELEASE'],
                 '仅允许在指定演练版本回放')

@@ -11,7 +11,7 @@ import tarfile
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 
 ROOT=Path(__file__).resolve().parents[1]
-SOLUTION='e269ae22277b133c736663b361a7f8315dbffa85'
+SOLUTION='f54697c382e415df0fd1b70876d84137b6f84c1c'
 ENGINE='ddd9517c788d7c7694faba9832a2c3638440a3cc'
 AGENTS='50d8216caec673ab4fcdfe4897311915dd825cb1'
 
@@ -51,6 +51,11 @@ def check(role):
     missing=[name for name in required if not os.environ.get(name)]
     if missing:
         raise SystemExit('Missing: '+', '.join(missing))
+    layers=os.getenv('TOC_LAYER_PIPELINE')=='1'
+    port='18495' if layers else '18494'
+    schema_dir=os.environ['EIGOS_PG_SCHEMA']+('-layers' if layers else '')
+    if layers:
+        os.environ.update(TOC_LAYER_GATEWAY_PORT=port,TOC_LAYER_INPUT=str(ROOT/'data/workshop'/schema_dir/'map.csv'))
     engine=Path(os.environ['ENGINE']).resolve()
     agents=Path(os.environ['TOC_AGENTS_HOME']).resolve()
     site=json.loads((agents/'site-manifest.json').read_text())
@@ -69,7 +74,7 @@ def check(role):
             raise SystemExit('Missing exercise switch '+name)
     for path in [ROOT/'foundry/workshop/decision-desk.mjs',ROOT/'toc_web/index.html',
                  ROOT/'ontologies/golf.json',ROOT/'ontologies/conference.json',
-                 ROOT/'data/package/dist/leaflet.js', ROOT/'data/workshop'/os.environ['EIGOS_PG_SCHEMA']/'manifest.json',
+                 ROOT/'data/package/dist/leaflet.js', ROOT/'data/workshop'/schema_dir/'manifest.json',
                  agents/'bin/mdn-agents-api',engine/'node_modules/tsx/package.json']:
         if not path.is_file():
             raise SystemExit('Missing '+str(path))
@@ -79,7 +84,7 @@ def check(role):
         def get(url):
             with client.open(url,timeout=8) as response:
                 return json.loads(response.read(1_000_000))
-        if get('http://127.0.0.1:18494/health')['ontologyRelease']!=os.environ['TOC_EXERCISE_RELEASE']:
+        if get(f'http://127.0.0.1:{port}/health')['ontologyRelease']!=os.environ['TOC_EXERCISE_RELEASE']:
             raise SystemExit('Wrong Foundry release')
         if get('http://127.0.0.1:18798/healthz')['status']!='ok':
             raise SystemExit('Agents unavailable')
@@ -99,12 +104,17 @@ def check(role):
                     print('CoT rehearsal',data['cotExercise'],'Google embed configured',bool(data['googleBrowserKey']))
                 else:
                     print(path,data['state'])
+            if layers:
+                data=get('http://127.0.0.1:8458/api/layer-evidence')
+                if data['release']!=os.environ['TOC_EXERCISE_RELEASE'] or len(data['frames'])!=4 or not data['runId']:
+                    raise SystemExit('Missing layer build evidence')
+                print('MapFeed',data['runId'],[row['status'] for row in data['frames']])
     return engine
 
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('role',choices=['assemble','doctor','web','gateway','worker'])
+    parser.add_argument('role',choices=['assemble','doctor','web','gateway','worker','collect','index'])
     parser.add_argument('--output',type=Path)
     parser.add_argument('--web',default='HEAD')
     parser.add_argument('--solution',default=SOLUTION)
@@ -116,6 +126,11 @@ def main():
     engine=check(args.role)
     if args.role=='doctor':
         return
+    if args.role in ('collect','index') and os.environ.get('TOC_LAYER_PIPELINE')!='1':
+        raise SystemExit('Missing layer profile')
+    if args.role=='collect':
+        os.chdir(ROOT)
+        os.execv(sys.executable,[sys.executable,'scripts/collect_layers.py'])
     if args.role=='web':
         os.chdir(ROOT)
         os.environ.pop('MDN_AGENTS_DEV_ADMIN_TOKEN',None)
@@ -130,8 +145,11 @@ def main():
     os.chdir(engine)
     command=[node,'--import','tsx']
     if args.role=='gateway':
-        os.environ.update(PORT='18494',HOST='127.0.0.1',PUBLIC_URL='http://127.0.0.1:18494',EIGOS_AUTH_MODE='development')
+        port='18495' if os.getenv('TOC_LAYER_PIPELINE')=='1' else '18494'
+        os.environ.update(PORT=port,HOST='127.0.0.1',PUBLIC_URL='http://127.0.0.1:'+port,EIGOS_AUTH_MODE='development')
         command.extend([str(ROOT/'foundry/workshop/gateway.mjs'),'--prebuilt'])
+    elif args.role=='index':
+        command.append(str(ROOT/'foundry/workshop/layer-indexer.mjs'))
     else:
         command.append(str(ROOT/'foundry/workshop/machinery-worker.mjs'))
     os.execv(node,command)

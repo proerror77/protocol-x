@@ -142,6 +142,27 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
   });
   const layers = scene.imageryLayers;
   let base, radar, lastRadar, reference, overlayStreets=false, satellite=true;
+  let forecastLayer,forecastKey,forecastAlpha,forecastGeneration=0;
+  function syncForecast(image,alpha) {
+    forecastAlpha=alpha;
+    if(forecastKey===image?.key) {
+      if(forecastLayer)forecastLayer.alpha=alpha;
+      return;
+    }
+    // A → B → A can resolve out of order. Only the most recent request may publish.
+    const generation=++forecastGeneration;
+    if(forecastLayer)layers.remove(forecastLayer);
+    forecastLayer=null;
+    forecastKey=image?.key;
+    if(!image)return;
+    const rectangle=C.Rectangle.fromDegrees(image.west,image.south,image.east,image.north);
+    C.SingleTileImageryProvider.fromUrl(image.globe,{rectangle,credit:'香港天文台 · 降雨临近预报'}).then(provider=>{
+      if(signal.aborted||forecastGeneration!==generation)return;
+      forecastLayer=layers.addImageryProvider(provider,1);
+      forecastLayer.alpha=forecastAlpha;
+      scene.requestRender();
+    }).catch(()=>{if(!signal.aborted&&forecastGeneration===generation)warn('降雨预报图层加载失败');});
+  }
   function syncReference() {
     if(overlayStreets && !street && satellite) {
       if(!reference) {
@@ -231,9 +252,10 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
     scene.requestRender();
   }
   let signature = '';
-  function update({ items = [], routes = [], radarUrl = '', opacity={}, labels:showLabels=true, streetLabels=false }) {
+  function update({ items = [], routes = [], radarUrl = '', opacity={}, labels:showLabels=true, streetLabels=false, forecastImage=null }) {
     if (signal.aborted) return;
     overlayStreets=Boolean(streetLabels);
+    syncForecast(forecastImage,layerOpacity(opacity.forecast,.62));
     const url=radarTemplate(radarUrl);
     if (lastRadar !== url) {
       lastRadar=url;

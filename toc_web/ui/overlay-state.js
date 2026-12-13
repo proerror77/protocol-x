@@ -1,6 +1,6 @@
 // Saved preferences contain only visibility and opacity, never a camera or contact.
-const defaults={tak:true,sites:true,route:true,sky:true,weather:true,radar:true,streetLabels:true,labels:true};
-export const initialOpacity={tak:1,sites:1,route:.95,sky:.95,weather:.9,radar:.48};
+const defaults={tak:true,sites:true,route:true,sky:true,weather:true,forecast:true,radar:true,streetLabels:true,labels:true};
+export const initialOpacity={tak:1,sites:1,route:.95,sky:.95,weather:.9,forecast:.62,radar:.48};
 export function restoreLayers(raw) {
   const layers={...defaults},opacity={...initialOpacity};
   for(const k of Object.keys(layers)) if(typeof raw?.layers?.[k]==='boolean')layers[k]=raw.layers[k];
@@ -12,7 +12,7 @@ export function restoreLayers(raw) {
 }
 export function preset(name) {
   const sets={all:['route','sites','tak','weather','sky','radar'],traffic:['route','sites','tak','sky'],
-    weather:['weather','radar','sites'],clear:[]};
+    weather:['weather','forecast','radar','sites'],clear:[]};
   return Object.fromEntries(Object.keys(initialOpacity).map(k=>[k,sets[name].includes(k)]));
 }
 export function freshPoints(points,now) {

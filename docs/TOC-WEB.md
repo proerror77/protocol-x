@@ -165,3 +165,11 @@ python3.12 scripts/toc_stack.py doctor
 研判支持中文接驳时间输入、相对修改和基于已读回证据的追问。默认快捷方案和回车走本机规则。「Agent 对话」开启时，新比较使用原生 MDN Agents Session Loop。每次在临时目录启动与证据服务同版本的独立执行进程，使用独立的一次性本机凭据，仅处理一个无工具任务。通过本机回调校验 Session 输入，外部模型始终只接收明确筛选的数值字段。完成后核对 job、版本、llm.response 和 agent.final，再把结果绑定到原 Machinery 会话。短期执行进程结束后仅保留签名回执，不能充当长期推理 Worker。没有模型结果时只显示规则结论，审批仍需用户另行选择与确认。
 
 浏览器复验使用 scripts/check_interactions.py 和 scripts/check_map_layers.py。后者需要有效演练定位、气象观测和合成航空图层，前者主动刷新一次演练定位。脚本不点击批准或发出任务。
+
+## Foundry 地图发布模式
+
+先按 TOC-FOUNDRY-ACCEPTANCE.md 在隔离副本安装图层版本，组装时使用脚本固定的配套提交。保留既有演练环境变量，指向副本、独立心跳文件和升级返回的 release。设置 `TOC_LAYER_PIPELINE=1` 与 `TOC_DEMO_AIR=1`。在组装目录分别运行 `python scripts/toc_stack.py ROLE`，依次启动 gateway（本机 18495）、worker、collect、index 和 web（本机 8458），首批发布后运行 doctor。采集与发布共用 data/workshop 下的 `<schema>-layers` 目录，脚本自动设置 TOC_LAYER_INPUT。每个角色仅运行一个实例。旧版环境保持关闭图层开关并使用原网关。
+
+采集进程按 20 秒周期检查变化，来源自身有缓存和限速。香港天文台[降雨临近预报](https://data.gov.hk/en-data/dataset/hk-hko-rss-gridded-rainfall-nowcast-in-hong-kong)按四个半小时窗口显示。沿线最高雨量与覆盖率由客户端对路线采样，缺测点不计作零雨量。这是预报可视化，未作为自动改道规则。天气实测、降雨预报、航空与定位均通过 ReadMapLayers 发布。航空和人员在本次验收使用合成点。街道瓦片、地形和 Google 跳转仍为地图展示功能。
+
+在图层面板打开“来源与治理”，核对 /api/layer-evidence 和 /api/situation 的 runId。构建或摘要不一致时隐藏未核实数据，不直连来源兜底。CoT 演练写入与图上可见之间有采集和索引延迟。可用 scripts/check_interactions.py 验证隔离 CoT、旋转、选人和无批准的方案比较，用 scripts/check_map_layers.py 验证叠加与历史隔离，用 scripts/check_nowcast.py 验证实际预报和浏览器内合成降雨。旧版本的路线评测需单独重新验收。
