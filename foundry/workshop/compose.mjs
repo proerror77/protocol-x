@@ -39,12 +39,33 @@ export async function compose(engine, root, dir) {
     decisionType:decision,observationType:outcome,observationSource:'OutcomeFeed',observationLink:'observation',
     adoptedFromLink:'adoptedFrom',matchFunction:'MatchTransferDecision',evaluateOutcomeFunction:'EvaluateTransferOutcome',
     maxPriorLessons:3,verifyWindowSeconds:7200,sandboxOnly:false}];
+  const drill = process.env.TOC_HANDOFF_DRILL === '1';
+  const routes = drill && process.env.TOC_ROUTE_REVIEW === '1';
+  if (drill) {
+    (await import('./handoff.mjs')).handoff(doc);
+    if (routes) (await import('./route-review.mjs')).routeReview(doc);
+  }
+  if (routes && process.env.TOC_MACHINERY==='1') {
+    const {addProcessLogs}=await engine('packages/ontology/process-definition');
+    (await import('./processes.mjs')).processes(doc,addProcessLogs);
+  }
+  const layers=process.env.TOC_LAYER_PIPELINE==='1';
+  if(layers) {
+    if(!routes||process.env.TOC_MACHINERY!=='1') throw Error('Layer profile requires the synthetic Machinery installation');
+    doc.version='3.5.0';
+    (await import('./layer-model.mjs')).addLayers(doc,(await engine('packages/ontology/process-definition')).addProcessLogs);
+  }
   const model = new Ontology(doc);
   const pkg = {format:'eigos-ontology-package-v1', ontology:doc.id, version:doc.version,digest:model.digest,document:doc};
   const manifest = JSON.parse(await readFile(resolve(root,'manifest.json'),'utf8'));
   const implementation = await readFile(resolve(root,'implementation.mjs'),'utf8');
   const extensions = await readFile(resolve(root,'workshop/decisions.mjs'),'utf8');
-  const module = implementation.replace('export async function register()', 'async function registerBase()') + '\n' + extensions;
+  const overlays = drill ? ['handoff-handler.js'] : [];
+  if (routes) overlays.push('route-handler.js');
+  if(layers) overlays.push('layer-handler.js');
+  const code = await Promise.all(overlays.map(file=>readFile(resolve(root,'workshop',file),'utf8')));
+  const registration = drill ? extensions.replace('  return base;',()=>code.join('')+'\n  return base;') : extensions;
+  const module = implementation.replace('export async function register()', 'async function registerBase()') + '\n' + registration;
   manifest.implementation.sha256 = createHash('sha256').update(module).digest('hex');
   manifest.definitionDigest = pkg.digest;
   await mkdir(dir,{recursive:true});

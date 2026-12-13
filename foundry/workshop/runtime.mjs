@@ -12,7 +12,8 @@ export const engine = path => import(pathToFileURL(resolve(path + '.ts')));
 export const runtime = name => engine('packages/runtime/' + name);
 const {loadInstallation} = await runtime('installation');
 const {openInstallation} = await runtime('open-installation');
-export const dir = resolve(root,'../data/workshop', process.env.EIGOS_PG_SCHEMA);
+export const dir = resolve(root,'../data/workshop', process.env.EIGOS_PG_SCHEMA+
+  (process.env.TOC_LAYER_PIPELINE==='1'?'-layers':''));
 if (process.argv[1] === resolve(root, 'workshop/install.mjs') && !process.argv.includes('--prebuilt')) {
   const {compose} = await import('./compose.mjs');
   await compose(engine, root, dir);

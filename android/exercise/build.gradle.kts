@@ -2,11 +2,15 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val handoff = providers.gradleProperty("tocHandoff").orNull == "true"
 android {
+    buildFeatures { buildConfig = true }
     namespace = "com.mandonothing.ops.exercise"
     compileSdk = 36
     defaultConfig {
         applicationId = "com.mandonothing.ops.exercise"
+        if (handoff) applicationIdSuffix = ".handoff"
+        buildConfigField("boolean", "HANDOFF", handoff.toString())
         minSdk = 26
         targetSdk = 35
         versionCode = 1
