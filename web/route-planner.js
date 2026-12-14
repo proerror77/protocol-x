@@ -182,6 +182,11 @@ export function routePlanner({ panel, api, context, change, fit, eta }) {
   choices.onchange = () => { selected = choices.selectedIndex; display(); };
   return {
     reset, pick, observe, start: () => start(null),
+    alternatives() {
+      if (!result || Date.now() >= expires) return [];
+      return result.routes.filter((_, i) => i !== selected)
+        .map(({meters, seconds}) => ({meters, seconds}));
+    },
     get geometry() {
       return { origin, destination, via, previous:via?lineOf(previous):null, line:lineOf(result?.routes[selected]) };
     },

@@ -54,13 +54,14 @@ function observation(data, now) {
 
 // Replacing the route or view invalidates the pending response too. No map
 // refresh, tracking update or timer may request a paid estimate.
-export function trafficEta({panel, api, context, availability, draw}) {
+export function trafficEta({panel, api, context, availability, draw, reviews}) {
   const row = panel.querySelector('[data-eta=row]');
   const button = panel.querySelector('[data-route=eta]');
   const label = panel.querySelector('[data-eta=label]');
   const detail = panel.querySelector('[data-eta=detail]');
   let route, pending, timer;
   function clear() {
+    reviews?.bind(null);
     pending?.abort();
     pending = null;
     clearTimeout(timer);
@@ -101,6 +102,11 @@ export function trafficEta({panel, api, context, availability, draw}) {
       const result = observation(data, Date.now());
       label.textContent = result.label;
       detail.textContent = result.detail;
+      if (data.needsReview && data.reviewStatus === 'unconfirmed') {
+        detail.textContent += ' · 复核事项写入未确认，请刷新复核列表核对。';
+      } else if (data.needsReview && data.reviewStatus === 'pending' && data.reviewId) {
+        reviews?.bind(data.reviewId);
+      }
       row.classList.toggle('review', data.needsReview);
       button.textContent = '更新路况';
       draw(result.line);

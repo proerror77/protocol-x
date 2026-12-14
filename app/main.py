@@ -41,7 +41,7 @@ from .channel_feed import ChannelWakeups
 from .agent_console import register_agent_console
 from .opensky import OpenSky
 from .route_planner import RouteInput, plan_route
-from . import traffic_eta
+from . import traffic_eta, traffic_review
 from .travel_actions import HongKongPoint
 from toc_web.weather import Weather
 from .tak import TakSettings, register_tak, tak_projection
@@ -230,6 +230,7 @@ def create_app(db_path=None):
                 "video_enabled": settings.video_enabled, "voice_archive_enabled": voice_archive is not None,
                 "integrations": integrations(settings, tak, voice_archive)}
 
+    traffic_review.register(app, settings, store, definitions, identity)
     weather = Weather()
     atlas = ROOT / "data" / "atlas"
     has_atlas = (atlas / "manifest.json").is_file()
@@ -244,6 +245,7 @@ def create_app(db_path=None):
         # Only a browser key restricted to this website. Never reuse a server credential.
         return {"googleBrowserKey": os.getenv("OPS_GOOGLE_MAPS_BROWSER_KEY") or None,
                 "atlas": has_atlas,
+                "trafficReviews": user["role"] == "dispatcher" and traffic_review.enabled(settings, app.state.foundry_bridge),
                 "trafficRouting": user["role"] == "dispatcher" and traffic_eta.enabled(settings, app.state.foundry_bridge),
                 "canPlan": user["role"] == "dispatcher" and bool(os.getenv("OPS_HK_OSRM_PORT"))}
 
@@ -261,7 +263,9 @@ def create_app(db_path=None):
         with store.connect() as conn:
             event_and_definition(conn, event_id, definitions)
         response.headers["Cache-Control"] = "private, no-store"
-        return traffic_eta.query(event_id, body, settings, app.state.foundry_bridge)
+        bridge = app.state.foundry_bridge
+        eta = traffic_eta.query(event_id, body, settings, bridge)
+        return traffic_review.attach(eta, bridge, event_id) if traffic_review.enabled(settings, bridge) else eta
 
     @app.post("/api/events/{event_id}/routes")
     def driving_routes(event_id: str, body: DeskRouteInput, response: Response, user=Depends(identity)):
