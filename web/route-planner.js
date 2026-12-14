@@ -5,7 +5,14 @@ export function routePlanner({ panel, api, context, change, fit }) {
   const choices = panel.querySelector('select');
   const other = panel.querySelector('small');
   let origin, destination, task, active, tracking, result, expires, picking;
-  let selected = 0;
+  let selected = 0, via, previous;
+  const lineOf = route => route?.coordinates.map(([lon,lat])=>[lat,lon]);
+  function resetVia() {
+    previous=via=null;
+    button('undo').hidden=true;
+    button('via').disabled=button('reverse').disabled=true;
+    button('via').textContent='加途经点';
+  }
 
   function clearResult(message) {
     active?.abort();
@@ -17,6 +24,7 @@ export function routePlanner({ panel, api, context, change, fit }) {
     other.textContent = '';
   }
   function reset() {
+    resetVia();
     clearResult('');
     origin = destination = tracking = picking = task = null;
     button('follow').disabled = true;
@@ -24,6 +32,7 @@ export function routePlanner({ panel, api, context, change, fit }) {
     change();
   }
   function start(point) {
+    resetVia();
     clearResult(point ? '点击地图选择终点' : '依次点击地图选择起点和终点');
     origin = point;
     destination = null;
@@ -41,12 +50,22 @@ export function routePlanner({ panel, api, context, change, fit }) {
     summary.textContent = `${(route.meters/1000).toFixed(1)} 公里 · 约 ${Math.ceil(route.seconds/60)} 分钟`;
     other.textContent = (tracking ? '跟随任务 · ' : '') + new Date(result.planned_at).toLocaleTimeString('zh-CN') +
       ' · OSRM / © OpenStreetMap contributors · 未计实时拥堵';
+    button('via').disabled=button('reverse').disabled=false;
+    button('via').textContent=via?'移动途经点':'加途经点';
+    if(via && previous) {
+      const delta=(route.meters-previous.meters)/1000;
+      const mins=Math.round((route.seconds-previous.seconds)/60);
+      summary.textContent+=' · 比原路线 '+(delta>=0?'+':'')+delta.toFixed(1)+' km / '+(mins>=0?'+':'')+mins+' 分钟';
+      other.textContent='虚线为原路线 · '+other.textContent;
+    }
+    if(route.streets?.length) other.textContent+=' · 经 '+route.streets.slice(0,4).map(name=>name.replace(/^([\u3400-\u9fff]+) [A-Za-z].*$/,'$1')).join('、');
     change();
   }
   async function plan(autoFit = false) {
     if (!destination || !origin) return;
     clearResult('正在计算道路路线…');
     picking = false;
+    button('via').disabled=button('reverse').disabled=true;
     button('retry').disabled = false;
     const request = new AbortController();
     active = request;
@@ -54,7 +73,8 @@ export function routePlanner({ panel, api, context, change, fit }) {
     try {
       const data = await api('/api/events/' + encodeURIComponent(context().eventId) + '/routes', {
         method: 'POST', signal: AbortSignal.any([request.signal, AbortSignal.timeout(6000)]),
-        body: JSON.stringify({ origin: pointObject(origin), destination: pointObject(destination) }),
+        body: JSON.stringify({ origin: pointObject(origin), destination: pointObject(destination),
+          ...(via?{via:pointObject(via)}:{}), directions:Boolean(via||!context().bootstrap?.route_impacts) }),
       });
       if (request.signal.aborted) return;
       active = null;
@@ -74,6 +94,12 @@ export function routePlanner({ panel, api, context, change, fit }) {
   }
   function pick(point) {
     if (!picking) return false;
+    if(picking==='via') {
+      via=point;
+      button('undo').hidden=false;
+      plan(true);
+      return true;
+    }
     if (!origin) {
       origin = point;
       summary.textContent = '已选起点 A · 点击地图选择终点 B';
@@ -94,6 +120,7 @@ export function routePlanner({ panel, api, context, change, fit }) {
     }
     if (tracking && (origin[0] !== point.latitude || origin[1] !== point.longitude)) {
       origin = [point.latitude, point.longitude];
+      previous=null;
       if (destination) plan();
       else change();
     } else if (result && Date.now() >= expires) {
@@ -129,6 +156,21 @@ export function routePlanner({ panel, api, context, change, fit }) {
     destination = [22.2953, 114.1721];
     plan(true);
   };
+  button('via').onclick=()=>{
+    if(!result)return;
+    previous??=result.routes[selected];
+    picking='via';
+    button('undo').hidden=false;
+    summary.textContent='点击地图设置途经点，原路线将保留为虚线';
+  };
+  button('undo').onclick=()=>{resetVia();plan(true);};
+  button('reverse').onclick=()=>{
+    if(!origin||!destination)return;
+    tracking=null;
+    [origin,destination]=[destination,origin];
+    resetVia();
+    plan(true);
+  };
   button('pick').onclick = () => start(null);
   button('retry').onclick = () => plan(true);
   button('close').onclick = reset;
@@ -136,7 +178,7 @@ export function routePlanner({ panel, api, context, change, fit }) {
   return {
     reset, pick, observe, start: () => start(null),
     get geometry() {
-      return { origin, destination, line: result?.routes[selected].coordinates.map(([lon,lat]) => [lat,lon]) };
+      return { origin, destination, via, previous:via?lineOf(previous):null, line:lineOf(result?.routes[selected]) };
     },
   };
 }

@@ -54,3 +54,32 @@ test('only the latest route can commit and loss of binding removes the route', a
     globalThis.Option = saved;
   }
 });
+
+test('a detour preserves the original route and undo recomputes a direct route',async()=>{
+  const controls=new Map();
+  const find=k=>{
+    if(!controls.has(k))controls.set(k,{replaceChildren(){},add(){}});
+    return controls.get(k);
+  };
+  const previous=globalThis.Option;
+  globalThis.Option=class {};
+  try {
+    const calls=[];
+    const planner=routePlanner({panel:{querySelector:find},context:()=>({eventId:'test'}),change(){},fit(){},
+      api:async(_,options)=>{
+        const body=JSON.parse(options.body);
+        calls.push(body);
+        return {routes:[{meters:body.via?1250:1000,seconds:300,coordinates:[[114,22.2],[114.1,22.3]]}],
+          planned_at:new Date().toISOString(),ttl_seconds:300};
+      }});
+    find('[data-route=example]').onclick();await Promise.resolve();
+    find('[data-route=via]').onclick();
+    assert.ok(planner.pick([22.24,114.05]));await Promise.resolve();
+    assert.deepEqual(calls[1].via,{latitude:22.24,longitude:114.05});
+    assert.deepEqual(planner.geometry.previous,[[22.2,114],[22.3,114.1]]);
+    assert.match(find('output').textContent,/比原路线/);
+    find('[data-route=undo]').onclick();await Promise.resolve();
+    assert.equal(calls[2].via,undefined);
+    assert.equal(planner.geometry.previous,null);
+  } finally {globalThis.Option=previous;}
+});

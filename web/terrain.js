@@ -20,7 +20,7 @@ async function resources() {
     });
   }
   const hk = config.hk ? await fetch('/terrain/hk/index.json').then(r => r.json()).catch(() => ({})) : {};
-  return { C: window.Cesium, hk };
+  return { C: window.Cesium, hk, atlas:config.atlas };
 }
 
 const imagery = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
@@ -50,7 +50,7 @@ export function captionSpace(occupied,kind,x,y,width,height) {
 
 export async function openTerrain(host, { center, zoom, signal, onError, onPick, onSelect, onReady, makePersonPin, street=false }) {
   ready ??= resources().catch(e => { ready = null; throw e; });
-  const { C, hk } = await ready;
+  const { C, hk, atlas } = await ready;
   signal.throwIfAborted();
   host.innerHTML = `
     <div class="terrain-globe"></div>
@@ -184,7 +184,11 @@ export async function openTerrain(host, { center, zoom, signal, onError, onPick,
   }
   function setBase() {
     if (base) layers.remove(base);
-    const tiles = new C.UrlTemplateImageryProvider({ url: street ? streetMap : satellite ? imagery : gray,
+    const tiles = new C.UrlTemplateImageryProvider(street && atlas ? {
+      url:'/terrain/atlas/{z}/{x}/{y}.webp',minimumLevel:8,maximumLevel:15,
+      rectangle:C.Rectangle.fromDegrees(113.8,22.1,114.5,22.6),
+      credit:new C.Credit('© OpenStreetMap contributors · 香港地政总署',true),
+    } : { url: street ? streetMap : satellite ? imagery : gray,
       maximumLevel: street || satellite ? 18 : 16, credit:street ? streetCredit : credit });
     tiles.errorEvent.addEventListener(() => warn('部分底图未加载 · 高程单独读取'));
     base = layers.addImageryProvider(tiles, 0);
