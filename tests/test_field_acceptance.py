@@ -797,7 +797,7 @@ def test_uncertain_same_key_retry_and_phase4_never_drops_remote_commit(client, m
     )
     state_logs = []
     action_calls = []
-    gw = {"mode": "timeout"}
+    gw = {"mode": "timeout", "log_down": False}
 
     def gateway(path, payload, **kwargs):
         if path == "/ontology/functions":
@@ -812,6 +812,8 @@ def test_uncertain_same_key_retry_and_phase4_never_drops_remote_commit(client, m
             if q["type"] == "TransferLeg":
                 return 200, {"items": [leg]} if q.get("where", {}).get("id") == task_id else {"items": []}
             if q["type"] == "TransferLegDispatchStateLog":
+                if gw["log_down"]:
+                    return 503, {"detail": "state log temporarily unavailable"}
                 w = q.get("where") or {}
                 return 200, {"items": [r for r in state_logs if r["properties"]["processId"] == w.get("processId")
                                        and r["properties"]["requestId"] == w.get("requestId")]}
@@ -868,27 +870,57 @@ def test_uncertain_same_key_retry_and_phase4_never_drops_remote_commit(client, m
     )).status_code == 409
     assert len(action_calls) == 1
 
-    # 2. Same actor retrying exact same (k1, acknowledge) receives terminal 409 -> clears journal to aborted!
+    # 2a. If replay gets 409 while TransferLegDispatchStateLog lookup is unavailable (e.g. original
+    #     actually committed remotely), journal MUST stay uncertain and NEVER be cleared to aborted!
     gw["mode"] = "reject_409"
+    gw["log_down"] = True
+    leg["revision"] = 4
+    leg["properties"]["dispatchState"] = "acknowledged"
+    assert client.post(OPS + "/actions", headers=device, json=dict(
+        action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k1,
+    )).status_code == 502
+    with client.app.state.store.connect() as conn:
+        assert conn.execute(
+            "SELECT status FROM field_action_journal WHERE event_id=? AND idempotency_key=?",
+            (EVENT, k1),
+        ).fetchone()["status"] == "uncertain"
+
+    # 2b. If replay gets 409 while live_rev is STILL expected_rev=3 (not fenced), journal stays uncertain!
+    gw["log_down"] = False
+    leg["revision"] = 3
+    leg["properties"]["dispatchState"] = "assigned"
+    assert client.post(OPS + "/actions", headers=device, json=dict(
+        action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k1,
+    )).status_code == 502
+    with client.app.state.store.connect() as conn:
+        assert conn.execute(
+            "SELECT status FROM field_action_journal WHERE event_id=? AND idempotency_key=?",
+            (EVENT, k1),
+        ).fetchone()["status"] == "uncertain"
+
+    # 2c. Only when Foundry authoritatively proves terminal non-execution (live_rev=4 > 3, still assigned,
+    #     state log reachable & empty) does replay 409 clear journal to aborted!
+    leg["revision"] = 4
     assert client.post(OPS + "/actions", headers=device, json=dict(
         action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k1,
     )).status_code == 409
-    assert len(action_calls) == 2
-    assert action_calls[1]["input"]["expectedRevision"] == 3
+    assert action_calls[-1]["input"]["expectedRevision"] == 3
     with client.app.state.store.connect() as conn:
         assert conn.execute(
             "SELECT status FROM field_action_journal WHERE event_id=? AND idempotency_key=?",
             (EVENT, k1),
         ).fetchone()["status"] == "aborted"
+    leg["revision"] = 3
 
     # 3. After timeout, if slow Foundry request finishes committing k2 before same-key retry,
     #    the retry detects commit via read-only log check (ZERO duplicate /ontology/actions POSTs) and commits locally.
     gw["mode"] = "timeout"
     k2 = str(uuid4())
+    posts_before_k2 = len(action_calls)
     assert client.post(OPS + "/actions", headers=device, json=dict(
         action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k2,
     )).status_code == 502
-    assert len(action_calls) == 3
+    assert len(action_calls) == posts_before_k2 + 1
     leg["revision"] = 4
     leg["properties"]["dispatchState"] = "acknowledged"
     state_logs.append(dict(
@@ -904,7 +936,7 @@ def test_uncertain_same_key_retry_and_phase4_never_drops_remote_commit(client, m
         action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k2,
     )))
     assert done["status"] == "committed" and done["result"]["object_version"] == 2
-    assert len(action_calls) == 3  # No duplicate Foundry action write!
+    assert len(action_calls) == posts_before_k2 + 1  # No duplicate Foundry action write!
 
     # 4. If Phase 3 commits remotely while journal drifted away from in_flight, Phase 4 MUST restore
     #    remote_committed_local_failed (never leaving a confirmed remote commit silently in aborted).

@@ -390,17 +390,27 @@ def _journal_retry_matches(
     )
 
 
-def _remote_already_committed_for_journal(
+def _audit_retry_remote_state(
     bridge,
     event_id: str,
     task_id: str,
     journal: dict[str, Any],
-) -> bool:
-    """Read-only check whether an uncertain journal's exact requestId already committed in Foundry."""
+) -> Literal["committed", "terminally_uncommitted", "uncertain"]:
+    """Authoritatively classify a retrying uncertain journal's remote Foundry state.
+
+    Returns:
+      - 'committed': Foundry transfer is at expected_rev+1 in target_state AND
+        TransferLegDispatchStateLog uniquely proves this requestId committed.
+      - 'terminally_uncommitted': Foundry transfer is strictly past expected_rev
+        (fencing expectedRevision), remains 'assigned' with matching assignment,
+        AND TransferLegDispatchStateLog authoritatively returns 0 rows for requestId.
+      - 'uncertain': any other case (including unavailable/failed audit lookups or
+        live_rev == expected_rev where an earlier timed-out attempt may still commit).
+    """
     expected_rev = journal["expected_foundry_revision"]
     target_state = TARGET_DISPATCH_STATE.get(journal["action_type"])
     if not target_state:
-        return False
+        return "uncertain"
     leg_ok, leg_rows = bridge.query_scoped_rows(
         "TransferLeg",
         where={"id": task_id, "eventId": event_id},
@@ -408,33 +418,45 @@ def _remote_already_committed_for_journal(
         limit=2,
     )
     if not leg_ok or len(leg_rows) != 1:
-        return False
+        return "uncertain"
     cand = leg_rows[0]
     props = cand.get("properties") if isinstance(cand, dict) else None
+    rev = cand.get("revision") if isinstance(cand, dict) else None
     if (
         not isinstance(cand, dict)
         or cand.get("ref") != {"type": "TransferLeg", "id": task_id}
-        or cand.get("revision") != expected_rev + 1
+        or type(rev) is not int
+        or rev < 1
         or not isinstance(props, dict)
         or props.get("id") != task_id
         or props.get("eventId") != event_id
         or props.get("driverId") != journal["expected_driver"]
         or props.get("vehicleId") != journal["expected_vehicle"]
         or ("vehicleId" not in props and not journal["non_passenger"])
-        or props.get("dispatchState") != target_state
     ):
-        return False
+        return "uncertain"
     log_ok, log_rows = bridge.query_dispatch_state_log(task_id, journal["idempotency_key"])
+    if not log_ok:
+        return "uncertain"
     normalized_req_id = bridge._normalize_request_id(journal["idempotency_key"])
-    return bool(
-        log_ok
+    if (
+        rev == expected_rev + 1
+        and props.get("dispatchState") == target_state
         and _matching_state_log(
             log_rows,
             task_id=task_id,
             request_id=normalized_req_id,
             action_type=journal["action_type"],
         )
-    )
+    ):
+        return "committed"
+    if (
+        rev > expected_rev
+        and props.get("dispatchState") == "assigned"
+        and len(log_rows) == 0
+    ):
+        return "terminally_uncommitted"
+    return "uncertain"
 
 
 def execute_guarded_transfer_action(
@@ -530,8 +552,8 @@ def execute_guarded_transfer_action(
     already_committed_remote = False
     if retrying_journal is not None:
         live_rev = retrying_journal["expected_foundry_revision"]
-        already_committed_remote = _remote_already_committed_for_journal(
-            bridge, event_id, task_id, retrying_journal
+        already_committed_remote = (
+            _audit_retry_remote_state(bridge, event_id, task_id, retrying_journal) == "committed"
         )
     else:
         outcome, live = bridge.inspect_assigned_transfer(event_id, task_id, assignment)
@@ -717,13 +739,30 @@ def execute_guarded_transfer_action(
         remote_outcome, remote_status, _, remote_detail = bridge.apply_mapped_transfer_action(
             event_id, body, user, expected_revision=live_rev
         )
-        if (
-            remote_outcome == "rejected"
-            and retrying_journal is not None
-            and remote_status == 409
-            and _remote_already_committed_for_journal(bridge, event_id, task_id, retrying_journal)
-        ):
-            remote_outcome = "committed"
+        if remote_outcome == "rejected" and retrying_journal is not None:
+            # A rejected replay alone does not prove the earlier timed-out attempt did not commit
+            # (or cannot still commit). Only clear isolation when Foundry authoritatively proves
+            # terminal non-execution via revision fencing and an empty dispatch-state log.
+            verdict = _audit_retry_remote_state(bridge, event_id, task_id, retrying_journal)
+            if verdict == "committed":
+                remote_outcome = "committed"
+            elif verdict == "terminally_uncommitted":
+                _update_journal_status(
+                    store, event_id, body.idempotency_key,
+                    status="aborted", last_error=remote_detail, at=now_fn(),
+                )
+                raise HTTPException(remote_status or 409, remote_detail or "Foundry 拒绝当前操作")
+            else:
+                _update_journal_status(
+                    store, event_id, body.idempotency_key,
+                    status="uncertain",
+                    last_error=remote_detail or "重放被拒但远端终态尚未证实，继续隔离",
+                    at=now_fn(),
+                )
+                raise HTTPException(
+                    502,
+                    "原请求远端终态尚未证实，任务继续保持隔离待对账，请勿重复提交",
+                )
 
         if remote_outcome == "rejected":
             _update_journal_status(

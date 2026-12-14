@@ -426,3 +426,48 @@ test('in-flight commit_local_receipt survives workspace version tick and expired
   await field('commit-receipt').onclick();
   assert.equal(requests.length,beforeCount);
 });
+
+test('workspace isolation badge without version bump invalidates cached synced context and clears map route',async t=>{
+  const {read,ui,field,requests,state,planner,dialog}=setup(t);
+  const task=Object.assign(state.data.tasks[1],fieldTask,{version:3});
+  delete task.field_sync;
+  const syncedRow={...bound,opsVersion:3,syncState:'synced',reconciliation:null};
+  await read(syncedRow);
+  assert.equal(field('sync').textContent,'Ops 与 Foundry 已核对一致');
+  assert.equal(field('route').disabled,false);
+
+  // Workspace refresh flips task to uncertain_outcome WITHOUT bumping task.version.
+  task.field_sync={state:'uncertain_outcome',idempotency_key:'req-iso'};
+  // Route use must be blocked immediately even before tick().
+  field('route').onclick();
+  assert.ok(!planner.transfer);
+  // tick() invalidates the cached synced row and re-reads /context.
+  const beforeTick=requests.length;
+  const reloading=ui.tick();
+  assert.equal(requests.length,beforeTick+1);
+  requests.at(-1).resolve({
+    ...syncedRow,syncState:'uncertain_outcome',canBind:false,conflict:false,position:null,
+    gaps:['存在跨库提交结果未知的待对账请求'],
+    reconciliation:{
+      state:'uncertain_outcome',canProject:false,canCommitLocalReceipt:false,canAbortUncommitted:false,
+      opsTaskId:'b',opsOwner:driver.id,opsVersion:3,opsStatus:'assigned',foundryRevision:8,
+      blockers:['原请求可能仍在远端执行'],
+      pendingAction:{idempotencyKey:'req-iso',actionType:'acknowledge',actor:driver.id,channel:'http',
+        expectedOpsVersion:3,expectedFoundryRevision:8},
+    },
+  });
+  await reloading;
+  assert.match(field('sync').textContent,/跨库结果未知/);
+  assert.equal(field('route').disabled,true);
+
+  // When synced route is already plotted on the map (dialog closed) and task becomes uncertain_outcome
+  // without version bump, tick() resets planner.transfer immediately.
+  delete task.field_sync;
+  await read(syncedRow,field('refresh'));
+  field('route').onclick();
+  assert.equal(dialog.open,false);
+  assert.ok(planner.transfer);
+  task.field_sync={state:'uncertain_outcome',idempotency_key:'req-iso-2'};
+  ui.tick();
+  assert.ok(!planner.transfer);
+});

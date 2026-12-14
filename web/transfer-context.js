@@ -58,16 +58,30 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
   const trigger=root.querySelector('#map-transfer');
   const el=name=>root.querySelector('[data-transfer='+name+']');
   const list=el('tasks'),status=el('status');
-  let event,config,selection,row,pending,confirming,checked=0;
+  let event,config,selection,row,pending,confirming,checked=0,readSyncKey='';
   const allowed=()=>event && context().role==='dispatcher' && context().bootstrap?.mode==='pilot' &&
     context().eventId===event;
   const tasks=()=>context().data?.tasks?.filter(t=>t.ref.object_type==='TransferLeg') || [];
   const current=()=>tasks().find(t=>t.ref.id===selection);
   const selected=()=>context().selectedRef?.object_type==='TransferLeg'?context().selectedRef.id:null;
+  const taskSyncState=task=>task?.field_sync?.state || '';
+  const taskSyncKey=task=>task?.field_sync?.state
+    ?(task.field_sync.state+':'+(task.field_sync.idempotency_key||task.field_sync.dispatch_receipt_id||''))
+    :'';
+  const taskIsolated=task=>['pending_projection','uncertain_outcome'].includes(taskSyncState(task));
   const syncState=()=>row?.syncState || (row?.conflict?'conflict':'synced');
   const isolated=()=>['pending_projection','uncertain_outcome'].includes(syncState());
+  const workspaceIsolatedMismatch=()=>{
+    const task=current();
+    if(!taskIsolated(task))return false;
+    if(syncState()!==taskSyncState(task))return true;
+    if(taskSyncState(task)==='uncertain_outcome' && task.field_sync.idempotency_key &&
+       row?.reconciliation?.pendingAction?.idempotencyKey &&
+       task.field_sync.idempotency_key!==row.reconciliation.pendingAction.idempotencyKey)return true;
+    return false;
+  };
   const inScope=()=>allowed() && selected()===selection && row && row.opsVersion===current()?.version &&
-    row.transferId===selection && row.eventId===event && Date.now()-checked<30000;
+    row.transferId===selection && row.eventId===event && !workspaceIsolatedMismatch() && Date.now()-checked<30000;
   const verified=()=>inScope() && !row.conflict && !isolated();
   const active=()=>verified() && ['assigned','acknowledged'].includes(row.dispatchState);
   const endpoints=()=>bound(row?.origin) && bound(row?.destination) && distinct(row.origin,row.destination);
@@ -76,7 +90,8 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
   const base=()=>'/api/events/'+encodeURIComponent(event)+'/transfers/'+encodeURIComponent(selection)+'/context';
   const resources=fieldResources({root,api,refresh:()=>load(false,true),scope:()=>{
     if(!dialog.open || !allowed() || !config?.fieldSources || confirming || !row || isolated() ||
-       current()?.version!==row.opsVersion || selected()!==selection || Date.now()-checked>=30000)return null;
+       workspaceIsolatedMismatch() || current()?.version!==row.opsVersion || selected()!==selection ||
+       Date.now()-checked>=30000)return null;
     return {row,path:base(),evidence:planner.evidence?.(row),canReview:active() && !row.nonPassenger};
   }});
   function feedback() {
@@ -150,6 +165,7 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
     pending?.abort();
     pending=null;
     row=confirming=null;
+    readSyncKey='';
     feedback();
     el('confirm').checked=false;
     el('confirmation').hidden=el('body').hidden=true;
@@ -256,6 +272,7 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
       data.revision!==row?.revision ||
       planner.transfer.live && JSON.stringify(row.position)!==JSON.stringify(data.position))) planner.reset();
     row=data;
+    readSyncKey=taskSyncKey(task);
     checked=Date.now();
   }
   async function load(preview=false,quiet=false) {
@@ -264,11 +281,13 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
     if(!quiet)status.textContent='正在核对任务与现场记录…';
     const req=pending=new AbortController();
     req.readVersion=task.version;
+    req.readSyncKey=taskSyncKey(task);
     controls();
     try {
       const data=await api(base(),{cache:'no-store',signal:AbortSignal.any([req.signal,AbortSignal.timeout(12000)])});
       if(req!==pending)return;
-      if(!allowed() || selected()!==selection || current()?.version!==req.readVersion)return tick();
+      if(!allowed() || selected()!==selection || current()?.version!==req.readVersion ||
+         (taskIsolated(current()) && taskSyncKey(current())!==req.readSyncKey))return tick();
       accept(data,task);
       if(dialog.open && preview && binding()) {
         confirming=binding();
@@ -312,8 +331,12 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
       return;
     }
     const version=pending?.readVersion ?? row?.opsVersion;
-    if(version!==undefined && version!==current().version) {
-      if(pending?.reconcileTargetVersion===current().version)return;
+    const liveSyncKey=taskSyncKey(current());
+    const syncChanged=(pending?.readSyncKey!==undefined && pending.readSyncKey!==liveSyncKey) ||
+      (!pending && row && (workspaceIsolatedMismatch() ||
+        (readSyncKey!==liveSyncKey && (taskIsolated(current()) || isolated()))));
+    if((version!==undefined && version!==current().version) || syncChanged) {
+      if(pending?.reconcileTargetVersion===current().version && !syncChanged)return;
       if(!dialog.open || pending && !pending.readVersion)return hide();
       discard();
       return load();
@@ -413,7 +436,8 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
     try {
       const data=await api(base()+'/bind',{method:'POST',signal:AbortSignal.any([req.signal,AbortSignal.timeout(45000)]),
         body:JSON.stringify({opsVersion:row.opsVersion,revision:row.revision,...pts,confirmed:true})});
-      if(req!==pending || !allowed() || selected()!==selection || current()?.version!==task.version)return;
+      if(req!==pending || !allowed() || selected()!==selection || current()?.version!==task.version ||
+         taskIsolated(current()))return;
       accept(data,task);
       if(!endpoints() || data.conflict || !['origin','destination'].every(k=>
         data[k].latitude===pts[k].latitude && data[k].longitude===pts[k].longitude))throw Error();
