@@ -774,7 +774,7 @@ function render() {
   }
   if (!t) {body.append(text('p','当前范围没有可见任务'));return;}
   if(tab==='scenario' && t.decisionDesk) {
-    scenarioPanel(body,t,{render,sync,text,button,pair,group,time});
+    scenarioPanel(body,t,{render,sync,text,button,pair,group,time,layers:snapshot.layers});
     return;
   }
   if(tab==='process' && t.candidates) {
@@ -940,7 +940,7 @@ function tick() {
   $('clock').textContent=time(Date.now())+' HKT';
   if (document.hidden) return;
   if (snapshot && !past) {
-    if(tab==='scenario'&&expireComparison()) render();
+    if(tab==='scenario'&&expireComparison(snapshot?.layers)) render();
     if(Date.now()-lastProcess>=4000) refreshProcess();
     refreshSources();
     if(snapshot.layers&&!$('layerDock').hidden)refreshEvidence();

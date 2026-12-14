@@ -104,8 +104,15 @@ export async function request(path,data) {
   if(!r.ok) throw Error(typeof value.detail==='string'?value.detail:'请核对输入范围');
   return value;
 }
-export function expireComparison() {
-  if(!expired && comparison && Date.parse(comparison.plan.expires)<=Date.now()) {
+export function evidenceChanged(plan,layers) {
+  return Boolean(plan.sources?.some(row=>{
+    const current=layers?.[row.id];
+    return !current || current.layerRevision!==row.revision ||
+      current.layerDigest!==row.digest || current.layerStatus!==row.status;
+  }));
+}
+export function expireComparison(layers) {
+  if(!expired && comparison && (Date.parse(comparison.plan.expires)<=Date.now() || evidenceChanged(comparison.plan,layers))) {
     expired=true;
     return true;
   }
@@ -120,7 +127,7 @@ export async function restoreComparison(render) {
     if(ticket===generation&&!busy&&!comparison) {comparison=prior;Object.assign(settings,prior.plan.inputs);render();}
   } catch {if(ticket===generation) sessionStorage.removeItem(stored);}
 }
-export function scenarioPanel(body,t,{render,sync,text,button,pair,group,time}) {
+export function scenarioPanel(body,t,{render,sync,text,button,pair,group,time,layers}) {
   const key=t.id+'|'+t.revision;
   if(chatTask&&chatTask!==key) {
     thread.length=0;draft='';advanced=agentMode=false;message='';
@@ -239,7 +246,7 @@ export function scenarioPanel(body,t,{render,sync,text,button,pair,group,time}) 
     if(thread.length>6)thread.shift();
     draft='';ask.value='';
     if(parsed.error) {entry.reply=parsed.error;drawThread();ask.focus();return;}
-    if(parsed.question&&comparison&&Date.parse(comparison.plan.expires)>Date.now()&&
+    if(parsed.question&&comparison&&!expired&&!evidenceChanged(comparison.plan,layers)&&Date.parse(comparison.plan.expires)>Date.now()&&
       comparison.plan.revision===t.revision&&comparison.plan.taskId===t.id&&(!model||comparison.advice)) {
       entry.reply=reply(comparison,raw);drawThread();return;
     }
@@ -291,7 +298,7 @@ export function scenarioPanel(body,t,{render,sync,text,button,pair,group,time}) 
   const results=text('div','','comparison-results');
   content.append(results);
   const {plan,advice,requested,agentEvent,evidenceId}=comparison;
-  if(plan.revision!==t.revision||plan.taskId!==t.id||Date.parse(plan.expires)<=Date.now()) {
+  if(expired||evidenceChanged(plan,layers)||plan.revision!==t.revision||plan.taskId!==t.id||Date.parse(plan.expires)<=Date.now()) {
     results.append(text('p','旧方案已失效，请重新比较。','warn'));return;
   }
   results.append(pair('到达时限',time(plan.deadline)),pair('路网估时',plan.expectedMinutes+' 分钟 · 未计拥堵'),
@@ -304,9 +311,11 @@ export function scenarioPanel(body,t,{render,sync,text,button,pair,group,time}) 
     choice.disabled=row.spare<0;
     choice.append(text('b',row.code+(row.extra?' · 预留集合':' · 就绪出发')),text('small',time(row.pickupAt)+' → '+time(row.arrival)),
       text('strong',(row.spare<0?'超时 ':'余量 ')+Math.abs(row.spare)+' 分钟',row.spare<0?'warn':''));
+    if(row.rain)choice.append(text('small',rainLabel(row.rain)));
     cards.append(choice);
   }
   results.append(cards,text('p','规则建议 · '+(plan.preferred==='B'?'B，预留集合时间后仍能按时到达':plan.preferred==='A'?'A，延后出发将超时':'均超时，请调整时限')));
+  if(plan.sources)results.append(text('small','Foundry · 沿途按匀速估算，雨量为半小时预报。时间建议未计降雨、拥堵或封路。'));
   if(advice) results.append(group('模型建议 · '+(advice.pick==='HOLD'?'暂缓':advice.pick),
     text('p',advice.reason),text('p',advice.risk,'warn'),text('small',advice.model)));
   else if(requested) results.append(text('p','未获得有效模型结果，仅显示规则分析。','warn'));
@@ -334,4 +343,9 @@ export function scenarioPanel(body,t,{render,sync,text,button,pair,group,time}) 
       message='方案已批准，等待现场回报。';
     });
   },'primary'));
+}
+
+export function rainLabel(rain) {
+  const label=rain.maximum===null?'降雨未知':'沿线最高 '+rain.maximum+' mm';
+  return label+' · 覆盖 '+rain.coverage+'%';
 }

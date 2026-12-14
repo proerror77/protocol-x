@@ -55,7 +55,7 @@ class LayerFeed:
                 data=row['data'] if valid else None
                 status=row['status'] if valid or row['status'] in ('disabled','unavailable') else 'expired'
                 result[key]=dict(data or {'status':status},retry_in=15,runId=board['runId'],
-                                 layerStatus=status,expiresAt=row['expiresAt'])
+                                 layerStatus=status,layerDigest=row['digest'],layerRevision=row['revision'],expiresAt=row['expiresAt'])
             return result
         except (KeyError,TypeError,OSError,ValueError):
             empty=dict(status='unavailable',layerStatus='unavailable',retry_in=5)

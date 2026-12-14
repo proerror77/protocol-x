@@ -11,7 +11,7 @@ const views=process.env.TOC_ROUTE_REVIEW==='1'
 
 if(process.argv.includes('--upgrade-layers')) {
   const target=new URL(process.env.DATABASE_URL);
-  assert(layers && target.hostname==='127.0.0.1' && target.pathname==='/toc_layers_v11');
+  assert(layers && target.hostname==='127.0.0.1' && ['/toc_layers_v11','/toc_exposure_v11'].includes(target.pathname));
 }
 const {SolutionInstaller,packageSolution} = await runtime('solution-packages');
 const {installedSolutionViews} = await runtime('solution-views');
