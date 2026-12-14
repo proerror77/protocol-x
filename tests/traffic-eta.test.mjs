@@ -187,3 +187,35 @@ test('delay does not round up to the five-minute review threshold',async t=>{
     assert.equal(row.tags.has('review'),delay===300);
   }
 });
+
+test('paid ETA survives an 18-second review round trip and keeps its original expiry',async t=>{
+  const {eta,button,pending,state,detail}=setup(t);
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    const controller=new AbortController();
+    setTimeout(()=>controller.abort(new DOMException('Timed out','TimeoutError')),ms);
+    return controller.signal;
+  });
+  eta.setRoute(points);
+  const done=button.onclick();
+  t.mock.timers.tick(18000);
+  assert.equal(pending[0].options.signal.aborted,false);
+  pending[0].resolve({...sample,reviewStatus:'pending',reviewId:'a'.repeat(64)});
+  await done;
+  assert.ok(state.line);
+  t.mock.timers.tick(162000);
+  assert.equal(state.line,null);
+  assert.match(detail.textContent,/过期/);
+  assert.equal(pending.length,1);
+});
+
+test('timeout warns about possible charges and does not retry',async t=>{
+  const {eta,button,pending,state,detail}=setup(t);
+  eta.setRoute(points);
+  const done=button.onclick();
+  pending[0].reject(new DOMException('Timed out','TimeoutError'));
+  await done;
+  assert.equal(state.line,null);
+  assert.match(detail.textContent,/可能已计费/);
+  t.mock.timers.tick(60000);
+  assert.equal(pending.length,1);
+});

@@ -103,7 +103,7 @@ export function trafficReviews({root, api, context, alternatives}) {
     link.hidden = !linked;
   }
 
-  async function run(url, body, success) {
+  async function run(url, body, success, timeout=20000) {
     if (pending || !dialog.open || !allowed()) return;
     const request = pending = new AbortController();
     clearDraft();
@@ -111,7 +111,7 @@ export function trafficReviews({root, api, context, alternatives}) {
     status.textContent = body ? '正在核对 Foundry 记录…' : '正在读取未结事项…';
     try {
       const data = await api(url, {
-        cache:'no-store', signal:AbortSignal.any([request.signal,AbortSignal.timeout(20000)]),
+        cache:'no-store', signal:AbortSignal.any([request.signal,AbortSignal.timeout(timeout)]),
         ...(body ? {method:'POST',body:JSON.stringify(body)} : {}),
       });
       if (pending !== request || !allowed() || !dialog.open) return;
@@ -185,7 +185,7 @@ export function trafficReviews({root, api, context, alternatives}) {
         status.textContent = '草稿已过期，请重新核对路况。';
       },expires-Date.now());
       status.textContent = '已核实两份 Foundry 草稿 · '+time(result.expiresAt)+' 到期';
-    });
+    },55000);
   }
 
   trigger.onclick = () => load();
