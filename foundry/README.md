@@ -4,6 +4,10 @@ Project TOC 的 **MDN Man Do Nothing Foundry** 业务解决方案包，遵循 `@
 
 [3.4.0 Workshop、Apollo 与 Operator 联合验收](../docs/TOC-FOUNDRY-ACCEPTANCE.md)
 
+## 隔离演练包 3.4.5
+
+在仓库根目录执行 `node foundry/traffic/vehicle-build.mjs <3.4.4安装目录> <新目录>`。输入为 `reconcile-build.mjs` 生成的 3.4.4 包。构建器校验摘要和 `TransferLegVehicle` 关系，保留原实现文件，新增从 `Vehicle.transferLegs` 派生的 `assignedTransferCount`。核对备选车辆时需要该计数，缺失时不能推断车辆空闲。此命令仅生成本地安装包，不执行部署。
+
 ## 早期包结构（历史参考）
 
 - `src/ontology.mjs`：TOC 双域（Golf + Conference）完整 `OntologyDocument` 源码，涵盖：

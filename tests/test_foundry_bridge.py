@@ -1,5 +1,8 @@
 """Tests for Foundry Edge Bridge (Strangler Fig adapter to MDN Foundry Gateway)."""
+import json
 import uuid
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -373,6 +376,83 @@ def test_primary_checks_access_version_and_replay_before_remote_action(tmp_path,
     assert receipt.status_code == 200
     assert client.post(url, headers=headers, json=body).json() == receipt.json()
     assert sum(url.endswith("/ontology/actions") for url in calls) == 1
+
+
+@pytest.mark.parametrize("action,domain_action,target", [
+    ("acknowledge", "AcceptTransfer", "acknowledged"),
+    ("decline_response", "DeclineTransfer", "declined"),
+])
+def test_primary_transfer_response_requires_the_same_live_assignment(
+    tmp_path, monkeypatch, action, domain_action, target,
+):
+    monkeypatch.setenv("OPS_PILOT_DISPATCHER_TOKEN", "d" * 40)
+    monkeypatch.setenv("OPS_PILOT_STAFF_TOKEN", "s" * 40)
+    monkeypatch.setenv("OPS_TRANSFER_CONTEXT_ENABLED", "1")
+    app, client = _make_client(tmp_path, monkeypatch, foundry_url="http://test.invalid", mode="primary", token="mock")
+    store = app.state.store
+    if action == "decline_response":
+        with store.connect(write=True) as db:
+            task = json.loads(db.execute("SELECT data FROM objects WHERE id='transfer-001'").fetchone()["data"])
+            task.update(field_response={"location": "Gate"}, vehicle_id=None, passengers=0)
+            db.execute("UPDATE objects SET data=? WHERE id='transfer-001'", (json.dumps(task),))
+
+    headers = {"Authorization": "Bearer " + "s" * 40}
+    url = "/api/events/golf-demo/actions"
+    body = dict(action_type=action, expected_version=1, idempotency_key=str(uuid.uuid4()),
+                target_ref=dict(ontology_id="golf.v1", object_type="TransferLeg", id="transfer-001"))
+    ref = dict(type="TransferLeg", id="transfer-001")
+    props = dict(id=ref["id"], eventId="golf-demo", driverId="demo-staff", dispatchState="assigned",
+                 vehicleId=None if action == "decline_response" else "car-02")
+    item = dict(ref=ref, properties=props, revision=17)
+    calls = []
+
+    def gateway(path, payload, **kwargs):
+        calls.append((path, payload))
+        if path == "/ontology/query":
+            if page is None:
+                raise OSError("unavailable")
+            return 200, page
+        return action_status, {}
+
+    monkeypatch.setattr(app.state.foundry_bridge, "_post_gateway", gateway)
+    action_status = 200
+    for page in [
+        None, {}, {"items": []}, {"items": [item, item]}, {"items": [item], "cursor": "more"},
+        {"items": [dict(item, ref=dict(ref, id="other"))]},
+        *({"items": [dict(item, revision=r)]} for r in (None, 0, True, "17")),
+        *({"items": [dict(item, properties=dict(props, **change))]} for change in [
+            dict(id="other"), dict(eventId="another"), dict(driverId="another"), dict(vehicleId="car-03"),
+            dict(dispatchState=target), dict(dispatchState="cancelled"),
+        ]),
+    ]:
+        before = len(calls)
+        response = client.post(url, headers=headers, json=body)
+        assert response.status_code == 409, page
+        assert [path for path, _ in calls[before:]] == ["/ontology/query"]
+    # Foundry omits optional vehicleId for an unassigned non-passenger field task.
+    del props["vehicleId"]
+    page = {"items": [item]}
+    if action == "acknowledge":
+        assert client.post(url, headers=headers, json=body).status_code == 409
+        assert calls[-1][0] == "/ontology/query"
+        props["vehicleId"] = "car-02"
+    action_status = 409  # Assignment changed after the read, before Foundry CAS.
+    assert client.post(url, headers=headers, json=body).status_code == 409
+    assert calls[-1][0] == "/ontology/actions"
+    with store.connect() as db:
+        row = db.execute("SELECT version,data FROM objects WHERE id='transfer-001'").fetchone()
+        assert row["version"] == 1 and json.loads(row["data"])["dispatch_state"] == "assigned"
+        assert not db.execute("SELECT 1 FROM receipts WHERE idempotency_key=?", (body["idempotency_key"],)).fetchone()
+
+    calls.clear()
+    action_status = 200
+    receipt = client.post(url, headers=headers, json=body)
+    assert receipt.status_code == 200 and receipt.json()["result"]["object_version"] == 2
+    assert client.post(url, headers=headers, json=body).json() == receipt.json()
+    assert [path for path, _ in calls] == ["/ontology/query", "/ontology/actions"]
+    assert calls[0][1]["query"]["where"] == dict(id=ref["id"], eventId="golf-demo")
+    assert calls[1][1] == dict(ontology="TocOperations", action=domain_action,
+                               input=dict(transfer=ref, expectedRevision=17), requestId=body["idempotency_key"])
 
 
 def test_service_jwt_acquisition_caching_and_401_retry():

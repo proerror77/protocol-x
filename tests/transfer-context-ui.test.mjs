@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {transferContext, validPosition} from '../web/transfer-context.js';
+import {taskDeliveryLabel, transferContext, validPosition} from '../web/transfer-context.js';
 import {routePlanner} from '../web/route-planner.js';
 
 const start=Date.parse('2026-12-14T00:00:00Z');
@@ -185,4 +185,110 @@ test('reselecting two points keeps only an explicit manual binding attempt',asyn
   assert.equal(planner.transfer,null);
   planner.pick([22.31,113.92]);planner.pick([22.34,114.17]);await success();
   assert.ok(field('preview').hidden);
+});
+
+const fieldTask={owner:driver.id,status:'assigned',field_response:{dispatched_at:time(-60),received_at:time(-3)},
+  progress:[{label:'出发',status:'done'},{label:'到场',status:'current'},{label:'交接',status:'pending'}]};
+
+test('terminal receipt can arrive at the same task version without acknowledging or advancing it',async t=>{
+  const {read,ui,field,state,requests}=setup(t);
+  const task=state.data.tasks[1];
+  Object.assign(task,fieldTask,{field_response:{...fieldTask.field_response,received_at:null}});
+  await read();
+  assert.equal(field('delivery').textContent,'暂无终端回执');
+  state.data.tasks[1]={...task,...fieldTask};
+  ui.tick();
+  assert.match(field('delivery').textContent,/负责人终端已收.*07:59:57.*香港时间.*未区分指令版本/);
+  assert.equal(field('response').textContent,'待接单');
+  assert.equal(field('progress').textContent,'已确认 1/3 · 出发');
+  for(const received_at of [time(60),time(-61),'invalid','2026-12-13T23:59:59']) {
+    state.data.tasks[1].field_response={...fieldTask.field_response,received_at};
+    ui.tick();
+    assert.equal(field('delivery').textContent,'回执时间未核实');
+  }
+  assert.equal(requests.length,1);
+});
+
+test('a status change clears the old readout before rechecking, never inventing a receipt',async t=>{
+  const {read,ui,field,state,requests,dialog}=setup(t);
+  const task=Object.assign(state.data.tasks[1],fieldTask);
+  await read();
+  for(const [status,label] of [['acknowledged','已接单'],['declined','无法响应'],['completed','已完成'],['cancelled','已取消']]) {
+    Object.assign(task,{version:task.version+1,status,field_response:undefined});
+    const updating=ui.tick();
+    assert.ok(dialog.open && field('body').hidden);
+    assert.equal(field('delivery').textContent,'');
+    assert.equal(field('response').textContent,'');
+    requests.at(-1).resolve({...row,opsVersion:task.version,dispatchState:status});
+    await updating;
+    assert.equal(field('response').textContent,label);
+    assert.equal(field('delivery').textContent,'此任务未提供终端回执');
+  }
+  assert.ok(requests.every(r=>!r.options.method));
+});
+
+test('conflict, stale readback and scope changes remove prior dispatch feedback',async t=>{
+  const {read,ui,field,state,requests}=setup(t);
+  const task=Object.assign(state.data.tasks[1],fieldTask);
+  const check=value=>{
+    for(const k of ['delivery','response','progress'])assert.equal(field(k).textContent,value);
+  };
+  await read();
+  task.owner='another';
+  ui.tick();check('待核实');
+  task.owner=driver.id;
+  await read({...row,conflict:true},field('refresh'));
+  check('待核实');
+  await read(row,field('refresh'));
+  assert.match(field('delivery').textContent,/终端已收/);
+  t.mock.timers.tick(30000);ui.tick();check('');
+  await read(row,field('refresh'));
+  field('tasks').value='a';
+  const changing=field('tasks').onchange();
+  check('');
+  requests.at(-1).resolve({...row,transferId:'a'});await changing;
+  check('待核实');
+  state.eventId='other';
+  ui.tick();check('');
+});
+
+test('late read for an old task version cannot replace more recent human feedback',async t=>{
+  const {trigger,ui,field,state,requests}=setup(t);
+  const task=Object.assign(state.data.tasks[1],fieldTask);
+  const first=trigger.onclick();
+  state.data.tasks[1]={...task,status:'acknowledged',version:4};
+  const second=ui.tick();
+  assert.ok(requests[0].options.signal.aborted);
+  requests[1].resolve({...row,dispatchState:'acknowledged',opsVersion:4});
+  await second;
+  requests[0].resolve(row);await first;
+  assert.equal(field('response').textContent,'已接单');
+});
+
+test('an initial read overtaken before the next map tick rechecks the new version',async t=>{
+  const {trigger,field,state,requests}=setup(t);
+  const task=Object.assign(state.data.tasks[1],fieldTask);
+  const first=trigger.onclick();
+  state.data.tasks[1]={...task,status:'declined',version:4};
+  requests[0].resolve(row);
+  await Promise.resolve();
+  assert.equal(field('delivery').textContent,'');
+  assert.equal(requests.length,2);
+  requests[1].resolve({...row,dispatchState:'declined',opsVersion:4});
+  await first;
+  assert.equal(field('response').textContent,'无法响应');
+});
+
+test('Ops card reflects same-version terminal receipt without a Foundry projection only for pilot dispatchers',t=>{
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const state={bootstrap:{mode:'pilot'},role:'dispatcher'};
+  const task={...fieldTask,version:1};
+  const pending={...task,field_response:{...task.field_response,received_at:null}};
+  assert.equal(taskDeliveryLabel(pending,state),'Ops 终端回执 · 暂无终端回执');
+  assert.match(taskDeliveryLabel(task,state),/^Ops 终端回执 · 负责人终端已收.*07:59:57.*未区分指令版本$/);
+  assert.equal(task.status,'assigned');
+  assert.equal(taskDeliveryLabel(task,{...state,role:'staff'}),null);
+  assert.equal(taskDeliveryLabel(task,{...state,bootstrap:{mode:'demo'}}),null);
+  assert.equal(taskDeliveryLabel({...task,field_response:undefined},state),null);
+  assert.equal(taskDeliveryLabel({...task,owner:null},state),null);
 });
