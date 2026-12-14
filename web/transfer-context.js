@@ -3,12 +3,28 @@ import {fieldResources,credentialLabel} from './field-resources.js';
 // Only an explicit two-point map pick can produce a first-binding request.
 const roles={driver:'司机',staff:'工作人员',dispatcher:'调度员',greeter:'接机员',steward:'服务员'};
 const vehicles={available:'可用',unavailable:'不可用',maintenance:'维护中'};
+const responses={assigned:'待接单',acknowledged:'已接单',declined:'无法响应',completed:'已完成',cancelled:'已取消'};
 const hk=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',hourCycle:'h23',
   month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
 const validPoint=p=>p && Number.isFinite(p.latitude) && Number.isFinite(p.longitude) &&
   p.latitude>=22.1 && p.latitude<=22.6 && p.longitude>=113.8 && p.longitude<=114.5;
 const coords=p=>p.latitude.toFixed(6)+'，'+p.longitude.toFixed(6);
 const distinct=(a,b)=>a.latitude!==b.latitude || a.longitude!==b.longitude;
+// Ops stores one delivery per task and owner. It cannot certify a command revision.
+function deliveryLabel(response) {
+  if(!response)return '此任务未提供终端回执';
+  if(response.received_at===null)return '暂无终端回执';
+  const stamp=value=>typeof value==='string' && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(value)?Date.parse(value):NaN;
+  const sent=stamp(response.dispatched_at),received=stamp(response.received_at);
+  if(!(sent<=received && received<=Date.now()))return '回执时间未核实';
+  return '负责人终端已收 · '+hk.format(received)+'（香港时间） · 未区分指令版本';
+}
+function progressLabel(steps) {
+  if(!Array.isArray(steps) || !steps.length || !steps.every(step=>typeof step?.label==='string' &&
+    step.label.trim() && ['done','current','pending'].includes(step.status)))return '暂无可核实节点';
+  const done=steps.filter(step=>step.status==='done');
+  return '已确认 '+done.length+'/'+steps.length+(done.length?' · '+done.map(step=>step.label).join('、'):'');
+}
 function bound(site) {
   return validPoint(site) && typeof site.id==='string' && site.id &&
     (site.id.startsWith('toc-manual-') || !((site.latitude===22.308 && site.longitude===113.9185) ||
@@ -45,11 +61,22 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
        current()?.version!==row.opsVersion || selected()!==selection || Date.now()-checked>=30000)return null;
     return {row,path:base(),evidence:planner.evidence?.(row),canReview:active() && !row.nonPassenger};
   }});
+  function feedback() {
+    // Delivery can change on workspace refresh without advancing the task version.
+    const task=dialog.open && verified() && current();
+    const matched=task && task.owner && task.owner===row.driver?.id && task.status===row.dispatchState &&
+      Object.hasOwn(responses,task.status);
+    const unknown=dialog.open && row?'待核实':'';
+    el('response').textContent=matched?responses[task.status]:unknown;
+    el('delivery').textContent=matched?deliveryLabel(task.field_response):unknown;
+    el('progress').textContent=matched?progressLabel(task.progress):unknown;
+  }
   function discard() {
     resources.reset();
     pending?.abort();
     pending=null;
     row=confirming=null;
+    feedback();
     el('confirm').checked=false;
     el('confirmation').hidden=el('body').hidden=true;
     if(planner.transfer)planner.reset();
@@ -86,6 +113,7 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
     }
   }
   function controls() {
+    feedback();
     resources.update();
     const busy=Boolean(pending);
     list.disabled=el('refresh').disabled=busy;
@@ -134,10 +162,12 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
     if(!task || !allowed() || pending)return;
     if(!quiet)status.textContent='正在核对任务与现场记录…';
     const req=pending=new AbortController();
+    req.readVersion=task.version;
     controls();
     try {
       const data=await api(base(),{cache:'no-store',signal:AbortSignal.any([req.signal,AbortSignal.timeout(12000)])});
-      if(req!==pending || !allowed() || selected()!==selection || current()?.version!==task.version)return;
+      if(req!==pending)return;
+      if(!allowed() || selected()!==selection || current()?.version!==req.readVersion)return tick();
       accept(data,task);
       if(dialog.open && preview && binding()) {
         confirming=binding();
@@ -176,9 +206,15 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
   }
   function tick() {
     if(!selection)return;
-    if(!allowed() || !current() || selected()!==selection || (row && row.opsVersion!==current().version)) {
+    if(!allowed() || !current() || selected()!==selection) {
       hide();
       return;
+    }
+    const version=pending?.readVersion ?? row?.opsVersion;
+    if(version!==undefined && version!==current().version) {
+      if(!dialog.open || pending && !pending.readVersion)return hide();
+      discard();
+      return load();
     }
     if(!dialog.open && !planner.transfer)return;
     if(planner.transfer?.live && !validPosition(row))planner.reset();
@@ -202,6 +238,7 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
   }
   dialog.onclose=()=>{
     if(dialog.open)return;
+    feedback();
     resources.reset();
     confirming=null;
     el('confirm').checked=false;
