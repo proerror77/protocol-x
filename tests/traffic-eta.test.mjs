@@ -219,3 +219,13 @@ test('timeout warns about possible charges and does not retry',async t=>{
   t.mock.timers.tick(60000);
   assert.equal(pending.length,1);
 });
+
+test('gateway 504 warns about possible billing even without JSON details',async t=>{
+  const {eta,button,pending,detail}=setup(t);
+  eta.setRoute(points);
+  const done=button.onclick();
+  pending[0].reject(Object.assign(new Error('服务返回异常（HTTP 504）'),{status:504}));
+  await done;
+  assert.match(detail.textContent,/可能已计费/);
+  assert.equal(pending.length,1);
+});
