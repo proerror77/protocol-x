@@ -41,6 +41,8 @@ from .channel_feed import ChannelWakeups
 from .agent_console import register_agent_console
 from .opensky import OpenSky
 from .route_planner import RouteInput, plan_route
+from .travel_actions import HongKongPoint
+from toc_web.weather import Weather
 from .tak import TakSettings, register_tak, tak_projection
 from .tak_ptt import register_tak_ptt
 from .voice_archive import VoiceArchive, register_voice_archive
@@ -48,6 +50,11 @@ from .voice_model_assets import register_voice_model_assets
 from .workspace_changes import WorkspaceChanges
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class DeskRouteInput(RouteInput):
+    via: HongKongPoint | None = None
+    directions: bool = False
 
 
 def now():
@@ -222,15 +229,39 @@ def create_app(db_path=None):
                 "video_enabled": settings.video_enabled, "voice_archive_enabled": voice_archive is not None,
                 "integrations": integrations(settings, tak, voice_archive)}
 
+    weather = Weather()
+    atlas = ROOT / "data" / "atlas"
+    has_atlas = (atlas / "manifest.json").is_file()
+    if has_atlas:
+        app.mount("/terrain/atlas", StaticFiles(directory=atlas), name="street-atlas")
+
+    @app.get("/api/events/{event_id}/map-config")
+    def map_config(event_id: str, response: Response, user=Depends(identity)):
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        response.headers["Cache-Control"] = "private, no-store"
+        # Only a browser key restricted to this website. Never reuse a server credential.
+        return {"googleBrowserKey": os.getenv("OPS_GOOGLE_MAPS_BROWSER_KEY") or None,
+                "atlas": has_atlas, "trafficRouting": False,
+                "canPlan": user["role"] == "dispatcher" and bool(os.getenv("OPS_HK_OSRM_PORT"))}
+
+    @app.get("/api/events/{event_id}/weather")
+    def map_weather(event_id: str, response: Response, user=Depends(identity)):
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        response.headers["Cache-Control"] = "private, no-store"
+        return weather.read()
+
     @app.post("/api/events/{event_id}/routes")
-    def driving_routes(event_id: str, body: RouteInput, response: Response, user=Depends(identity)):
+    def driving_routes(event_id: str, body: DeskRouteInput, response: Response, user=Depends(identity)):
         if user["role"] != "dispatcher":
             raise HTTPException(403, "仅调度员可以规划接驳路线")
         with store.connect() as conn:
             event_and_definition(conn, event_id, definitions)
         response.headers["Cache-Control"] = "private, no-store"
-        plan = plan_route(body)
-        if getattr(app.state, "storm_enabled", False):
+        plan = plan_route(body, via=body.via, streets=body.directions)
+        # The storm review can only reproduce a direct route without street metadata.
+        if not body.via and not body.directions and getattr(app.state, "storm_enabled", False):
             for option in plan["routes"]:
                 option["digest"] = hashlib.sha256(dump(option).encode()).hexdigest()
         return plan
@@ -376,7 +407,7 @@ def create_app(db_path=None):
 
     @app.get("/terrain/config")
     def terrain_config():
-        return {"hk": (terrain / "index.json").is_file(), "localEngine": (cesium / "Cesium.js").is_file()}
+        return {"atlas": has_atlas, "hk": (terrain / "index.json").is_file(), "localEngine": (cesium / "Cesium.js").is_file()}
 
     web = ROOT / "web"
     if web.is_dir():

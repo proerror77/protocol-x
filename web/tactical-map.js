@@ -1,8 +1,9 @@
+import { googleGround } from './google-ground.js';
 import { routePlanner } from './route-planner.js';
 import { taskLocations } from './live.js?v=flights-map-1';
 
-const DEFAULT_CENTER = [22.365, 114.08];
-const DEFAULT_ZOOM = 11;
+const DEFAULT_CENTER = [22.342, 114.104];
+const DEFAULT_ZOOM = 12;
 
 const BASEMAPS = {
   dark: {
@@ -12,27 +13,11 @@ const BASEMAPS = {
     attribution: '&copy; Esri Dark Gray Canvas',
     maxZoom: 16,
   },
-  google_hybrid: {
-    label: 'Google 卫星混合',
-    url: 'https://mt{s}.google.com/vt/lyrs=y&hl=zh-CN&x={x}&y={y}&z={z}',
-    subdomains: ['0', '1', '2', '3'],
-    attribution: '&copy; Google Maps',
-    maxZoom: 20,
-  },
-  google_traffic: {
-    label: 'Google 实时路况',
-    url: 'https://mt{s}.google.com/vt/lyrs=m,traffic&hl=zh-CN&x={x}&y={y}&z={z}',
-    subdomains: ['0', '1', '2', '3'],
-    attribution: '&copy; Google Maps Live Traffic',
-    maxZoom: 20,
-  },
-  google_sat: {
-    label: 'Google 卫星',
-    url: 'https://mt{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
-    subdomains: ['0', '1', '2', '3'],
-    attribution: '&copy; Google Satellite',
-    maxZoom: 20,
-  },
+  google: {label:'Google 街道',type:'roadmap'},
+  hybrid: {label:'Google 卫星混合',type:'hybrid'},
+  atlas: {label:'香港街道',url:'/terrain/atlas/{z}/{x}/{y}.webp',
+    attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · 香港地政总署',
+    maxZoom:19,maxNativeZoom:15,minNativeZoom:8,bounds:[[22.1,113.8],[22.6,114.5]]},
   topo: {
     label: '地形等高线',
     url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
@@ -72,13 +57,6 @@ const BUILTIN_ZONES = {
     },
   ],
 };
-
-const WEATHER_STATIONS = [
-  { id: 'hko-hkg', name: '赤鱲角机场气象站 (HKO)', lat: 22.3094, lon: 113.9219, role: '机场能见度 / 风切变监测' },
-  { id: 'hko-fanling', name: '上水 / 粉岭气象站 (HKO)', lat: 22.5012, lon: 114.1255, role: '球场风速 / 雷雨预警' },
-  { id: 'hko-shatin', name: '沙田通道气象站 (HKO)', lat: 22.4025, lon: 114.2100, role: '吐露港沿线能见度' },
-  { id: 'hko-hq', name: '香港天文台总部 (HKO)', lat: 22.3019, lon: 114.1742, role: '全港气象基准站' },
-];
 
 function parseKmlToGeoJson(xmlText) {
   const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
@@ -230,11 +208,14 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   const xyzCancel = document.querySelector('#tactical-xyz-cancel');
 
   let map = null;
-  let activeBasemapKey = 'dark';
+  let activeBasemapKey, config, ground, baseEpoch=0;
+  const selectBase=root.querySelector('#base-choice');
+  const trafficControl=root.querySelector('#traffic-control');
+  let stations=[],weatherKey='',nextWeather=0;
   let activeTileLayer = null;
   let activeTileOverlay = null;
   let weatherRadarLayer = null;
-  let weatherRadarTimestamp = 0;
+
   let mode = 'fused';
   let terrain, terrainRequest, radarUrl;
   const terrainHost = root.querySelector('#terrain-host');
@@ -257,9 +238,9 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   let visible = false;
 
   const overlayGroups = {
-    friendly_pli: { label: '人员 / 车辆 / 友方 PLI', color: '#34d399', visible: true, group: null, count: 0 },
+    friendly_pli: { label: '人员与车辆', color: '#34d399', visible: true, group: null, count: 0 },
     flights: { label: 'OpenSky · 区域航空器', color: '#38bdf8', visible: true, group: null, count: 0 },
-    weather: { label: '气象雷达 + 站址参考', color: '#22d3ee', visible: true, group: null, count: WEATHER_STATIONS.length },
+    weather: { label: '气象实测与雷达', color: '#22d3ee', visible: false, group: null, count: 0 },
     outbound: { label: '出站历史 · 非当前定位', color: '#94a3b8', visible: false, group: null, count: 0 },
     markers: { label: '任务标点 / CoT 点位', color: '#f0be84', visible: true, group: null, count: 0 },
     geochat: { label: 'CoT 通联 / 告警', color: '#f87171', visible: true, group: null, count: 0 },
@@ -271,11 +252,16 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   const planner = routePlanner({
     panel: routePanel, api, context,
     change() {
+      field('route').setAttribute('aria-pressed',String(!routePanel.hidden));
       routeGroup?.clearLayers();
-      const { origin, destination, line } = planner.geometry;
+      const { origin, destination, line, via, previous } = planner.geometry;
       if (routeGroup) {
-        if (line) window.L.polyline(line, { weight: 5, color: '#57e2cc', interactive: false }).addTo(routeGroup);
-        for (const [point, label] of [[origin,'A'],[destination,'B']]) {
+        if(previous)window.L.polyline(previous,{weight:4,color:'#804329',dashArray:'7 7',interactive:false}).addTo(routeGroup);
+        if(line) {
+          window.L.polyline(line,{weight:9,color:'white',opacity:.9,interactive:false}).addTo(routeGroup);
+          window.L.polyline(line,{weight:5,color:'#1559ce',interactive:false}).addTo(routeGroup);
+        }
+        for (const [point, label] of [[origin,'A'],[via,'途经'],[destination,'B']]) {
           if (point) window.L.circleMarker(point, { color: '#ffcb88', radius: 6, interactive: false })
             .addTo(routeGroup).bindTooltip(label, { permanent: true });
         }
@@ -309,13 +295,20 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     map = L.map(canvas, {
       center: DEFAULT_CENTER,
       zoom: DEFAULT_ZOOM,
-      zoomControl: true,
+      zoomControl: true, zoomAnimation:false, minZoom:8, maxZoom:19,
       preferCanvas: true,
     });
     routeGroup = L.layerGroup().addTo(map);
-    setBasemap(activeBasemapKey);
+    ground=googleGround(root.querySelector('#google-ground'),map,()=>{
+      if(BASEMAPS[activeBasemapKey]?.type)fallback();
+    });
+    configureBase();
     for (const key of Object.keys(overlayGroups)) {
       const group = overlayGroups[key];
+      try {
+        const saved=localStorage.getItem('toc-layer-'+key);
+        if(saved!==null)group.visible=saved==='true';
+      }catch{}
       group.group = L.layerGroup();
       if (group.visible) group.group.addTo(map);
     }
@@ -340,37 +333,89 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     return true;
   }
 
-  function setBasemap(key) {
-    if (!map || !BASEMAPS[key]) return;
-    activeBasemapKey = key;
-    if (activeTileLayer) map.removeLayer(activeTileLayer);
-    if (activeTileOverlay) {
-      map.removeLayer(activeTileOverlay);
-      activeTileOverlay = null;
-    }
-    const cfg = BASEMAPS[key];
-    activeTileLayer = window.L.tileLayer(cfg.url, {
-      attribution: cfg.attribution,
-      maxZoom: cfg.maxZoom,
-      ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
-    }).addTo(map);
-    if (cfg.overlayUrl) {
-      activeTileOverlay = window.L.tileLayer(cfg.overlayUrl, {
-        maxZoom: cfg.maxZoom,
-        opacity: 0.85,
-      }).addTo(map);
-    }
-    renderBasemapControls();
+  function available(key) {
+    if(!Object.hasOwn(BASEMAPS,key))return false;
+    if(key==='atlas')return Boolean(config?.atlas);
+    return Boolean(BASEMAPS[key]) && (!BASEMAPS[key].type || Boolean(config?.googleBrowserKey));
   }
 
+  async function configureBase() {
+    const epoch=generation;
+    try {
+      const result=await api('/api/events/'+encodeURIComponent(context().eventId)+'/map-config',
+        {signal:AbortSignal.timeout(7000),cache:'no-store'});
+      if(epoch!==generation)return;
+      config={...result,googleBrowserKey:location.hostname==='protocolx.mandonothing.com'?result.googleBrowserKey:null};
+    } catch {
+      if(epoch!==generation)return;
+      config={};
+    }
+    let saved;
+    try {saved=localStorage.getItem('toc-base-v2');} catch {}
+    setBasemap(available(saved)?saved:config.googleBrowserKey?'google':config.atlas?'atlas':'street');
+  }
+
+  function fallback() {
+    const next=config?.atlas?'atlas':'street';
+    if(activeBasemapKey===next) {
+      field('base-status').textContent='底图未加载 · 请切换来源';
+      return;
+    }
+    setBasemap(next);
+    setToast('底图加载失败，已切换至'+BASEMAPS[next].label);
+  }
+
+  async function setBasemap(key,remember=false) {
+    if(!map||!Object.hasOwn(BASEMAPS,key)||!available(key))return;
+    const token=++baseEpoch;
+    activeBasemapKey=key;
+    setToast('');
+    canvas.classList.toggle('atlas-view',key==='atlas');
+    map.setMaxBounds(key==='atlas'?[[22.08,113.72],[22.67,114.58]]:null);
+    const cfg=BASEMAPS[key];
+    renderBasemapControls();
+    field('base-status').textContent=cfg.label+' · 加载中';
+    if(cfg.type) {
+      try {
+        if(!await ground.show(config.googleBrowserKey,cfg.type,field('traffic').checked)||token!==baseEpoch)return;
+      } catch {if(token===baseEpoch)fallback();return;}
+    } else ground.hide();
+    for(const layer of [activeTileLayer,activeTileOverlay])if(layer)map.removeLayer(layer);
+    activeTileLayer=activeTileOverlay=null;
+    if(!cfg.type) {
+      const {url,label,overlayUrl,...options}=cfg;
+      activeTileLayer=window.L.tileLayer(url,options);
+      let failures=0,success=0;
+      activeTileLayer.on('tileload',()=>{success++;});
+      activeTileLayer.on('tileerror',()=>{
+        if(token===baseEpoch && ++failures>=3 && !success)fallback();
+      });
+      activeTileLayer.on('loading',()=>{success=failures=0;});
+      activeTileLayer.addTo(map);
+      if(overlayUrl)activeTileOverlay=window.L.tileLayer(overlayUrl,{maxZoom:cfg.maxZoom,opacity:.85}).addTo(map);
+    }
+    if(remember)try{localStorage.setItem('toc-base-v2',key);}catch{}
+    field('base-status').textContent=cfg.label;
+    field('base-status').classList.add('fresh');
+  }
+
+  selectBase.onchange=()=>setBasemap(selectBase.value,true);
+  field('traffic').onchange=()=>ground.toggle(field('traffic').checked);
   function renderBasemapControls() {
     basemapContainer.replaceChildren();
-    for (const [key, cfg] of Object.entries(BASEMAPS)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `tactical-basemap-btn${key === activeBasemapKey ? ' active' : ''}`;
-      btn.textContent = cfg.label;
-      btn.addEventListener('click', () => setBasemap(key));
+    selectBase.replaceChildren();
+    trafficControl.hidden=!BASEMAPS[activeBasemapKey]?.type;
+    for(const key of ['google','hybrid','atlas','street','dark','topo']) {
+      if(!available(key))continue;
+      const cfg=BASEMAPS[key];
+      const selected=key===activeBasemapKey;
+      selectBase.add(new Option(cfg.label,key,false,selected));
+      const btn=document.createElement('button');
+      btn.type='button';
+      btn.className='tactical-basemap-btn'+(selected?' active':'');
+      btn.textContent=cfg.label;
+      btn.setAttribute('aria-pressed',String(selected));
+      btn.onclick=()=>setBasemap(key,true);
       basemapContainer.append(btn);
     }
   }
@@ -394,52 +439,38 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   }
 
   function renderWeatherStations() {
-    const group = overlayGroups.weather.group;
-    if (!group || typeof window.L === 'undefined') return;
-    for (const st of WEATHER_STATIONS) {
-      const marker = window.L.circleMarker([st.lat, st.lon], {
-        radius: 5,
-        color: '#0b0e14',
-        weight: 1.5,
-        fillColor: '#22d3ee',
-        fillOpacity: 0.9,
-      });
-      marker.bindPopup(
-        `<div class="tactical-popup-title">${escapeHtml(st.name)}</div>`
-        + `<div>${escapeHtml(st.role)}</div>`
-        + `<div class="tactical-popup-meta">参考站址 · ${st.lat.toFixed(4)}, ${st.lon.toFixed(4)}</div>`,
-      );
-      marker.addTo(group);
+    const rows=stations.filter(s=>s.observed*1000<=Date.now() && s.expires*1000>Date.now());
+    const key=JSON.stringify(rows);
+    if(weatherKey===key)return;
+    weatherKey=key;
+    const layer=overlayGroups.weather;
+    layer.count=rows.length;
+    layer.group.clearLayers();
+    for(const st of rows) {
+      const label=[st.temperature!=null?st.temperature+' °C':'',st.rain!=null?'过去一小时 '+st.rain+' mm':''].filter(Boolean).join(' · ');
+      window.L.circleMarker([st.latitude,st.longitude],{radius:6,color:'#fff',weight:2,fillColor:st.rain>0?'#005eb8':'#087e89',fillOpacity:1})
+        .bindPopup('<b>'+escapeHtml(st.callsign)+'</b><br>'+escapeHtml(label)+'<br>香港天文台 · '+clock(st.observed)).addTo(layer.group);
     }
+    if(weatherRadarLayer && radarTime)weatherRadarLayer.addTo(layer.group);
+    renderOverlayCheckboxes();
   }
 
-  async function loadWeatherRadar() {
-    if (!map || typeof window.L === 'undefined') return;
-    if (Date.now() - weatherRadarTimestamp < 300_000) return;
-    weatherRadarTimestamp = Date.now();
+  async function loadWeather(eventId,epoch) {
+    if(Date.now()<nextWeather)return;
+    nextWeather=Date.now()+60000;
     try {
-      const resp = await fetch('https://api.rainviewer.com/public/weather-maps.json');
-      if (!resp.ok) return;
-      const data = await resp.json();
-      const latest = data?.radar?.past?.[data.radar.past.length - 1];
-      if (!latest?.path) return;
-      radarTime = Number(latest.time);
-      radarUrl = `${data.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
-      if (weatherRadarLayer && overlayGroups.weather.group) {
-        overlayGroups.weather.group.removeLayer(weatherRadarLayer);
+      const result=await api('/api/events/'+encodeURIComponent(eventId)+'/weather',{signal:AbortSignal.timeout(16000)});
+      if(epoch!==generation)return;
+      stations=result.stations;
+      const radar=result.radar;
+      if(radar?.status==='ok' && radar.time!==radarTime) {
+        radarTime=radar.time;
+        radarUrl=radar.url;
+        weatherRadarLayer=window.L.tileLayer(radarUrl,{opacity:.45,maxNativeZoom:7,maxZoom:19,attribution:'RainViewer'});
+        weatherKey='';
       }
-      weatherRadarLayer = window.L.tileLayer(radarUrl, {
-        opacity: 0.48,
-        maxNativeZoom: 7,
-        maxZoom: 18,
-        attribution: '&copy; RainViewer Radar',
-      });
-      if (overlayGroups.weather.group) {
-        weatherRadarLayer.addTo(overlayGroups.weather.group);
-      }
-    } catch {
-      // Offline or rate-limited; keep HKO station markers silently.
-    }
+      paint();
+    } catch {if(epoch===generation)nextWeather=Date.now()+30000;}
   }
 
   async function loadAir(eventId, epoch) {
@@ -501,10 +532,12 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       row.className = 'tactical-layer-row';
       const label = document.createElement('label');
       const box = document.createElement('input');
+      box.dataset.overlay=key;
       box.type = 'checkbox';
       box.checked = item.visible;
       box.addEventListener('change', () => {
         item.visible = box.checked;
+        try{localStorage.setItem('toc-layer-'+key,String(item.visible));}catch{}
         if (map && item.group) {
           if (item.visible) item.group.addTo(map);
           else map.removeLayer(item.group);
@@ -536,6 +569,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     const link = links.find(item => item.uid === preferredUid) || links[0];
     const point = link && mapState?.entities.find(item => item.uid === link.uid && item.layer === 'friendly_pli');
     field('route').hidden = context().role !== 'dispatcher';
+    field('route').disabled=config?.canPlan===false;
     planner.observe(point && valid(point) ? point : null);
     field('task').textContent = task ? task.title : '任务定位';
     field('check').disabled = !task;
@@ -561,7 +595,9 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       if (weatherRadarLayer) overlayGroups.weather.group?.removeLayer(weatherRadarLayer);
       radarTime = 0;
     }
-    field('radar').textContent = radarTime ? '雷达 · ' + clock(radarTime) : '雷达 · 无有效观测';
+    if(map)renderWeatherStations();
+    field('radar').textContent='天文台 · '+(overlayGroups.weather.count?overlayGroups.weather.count+' 站':'暂无实测')+
+      (radarTime?' · 雷达 '+clock(radarTime):'');
     flightEntities = (air?.aircraft || []).filter(item => item.observed <= now && item.expires > now);
     const status = { disabled: '未启用', limited: '限流', unavailable: '同步失败' };
     const label = !air ? '待读取' : status[air.status] || (flightEntities.length
@@ -577,7 +613,10 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
         && overlayGroups[item.layer === 'alerts' ? 'geochat' : item.layer]?.visible)
         .map(item => ({ ...item, color: overlayGroups[item.layer]?.color || '#ffcb88' }));
       if (overlayGroups.flights.visible) markers.push(...flightEntities);
+      if(overlayGroups.weather.visible)markers.push(...stations.filter(s=>s.expires*1000>Date.now()).map(s=>({...s,
+        uid:'hko-'+s.callsign,layer:'weather',color:'#22d3ee'})));
       const routes = [];
+      if(planner.geometry.previous)routes.push({positions:planner.geometry.previous,color:'#a35128'});
       function addGeometry(g, color) {
         if (!g) return;
         if (g.type === 'FeatureCollection') g.features.forEach(f => addGeometry(f.geometry, color));
@@ -602,7 +641,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   }
 
   setInterval(() => { if (visible && !document.hidden) paint(); }, 1000);
-  field('home').onclick = () => terrain ? terrain.focus(...DEFAULT_CENTER, DEFAULT_ZOOM) : map?.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
+  field('home').onclick = () => terrain ? terrain.focus(...DEFAULT_CENTER, 11) : map?.fitBounds([[22.18,113.82],[22.56,114.44]]);
   field('airport').onclick = () => terrain ? terrain.focus(22.31,113.92,13) : map?.setView([22.31, 113.92], 13);
 
   function renderEntities(items) {
@@ -831,7 +870,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       const c = map?.getCenter();
       const layer = await openTerrain(terrainHost, {
         center: c ? [c.lat,c.lng] : DEFAULT_CENTER, zoom: map?.getZoom() || DEFAULT_ZOOM,
-        onPick: planner.pick, signal: request.signal, onError: () => queueMicrotask(failed),
+        street:Boolean(config?.atlas), onPick: planner.pick, signal: request.signal, onError: () => queueMicrotask(failed),
       });
       if (request.signal.aborted) return;
       terrain = layer;
@@ -844,7 +883,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   };
 
   function setMode(nextMode) {
-    if (nextMode === 'ots') { closeTerrain(); planner.reset(); }
+    if (nextMode === 'ots') closeTerrain();
     mode = nextMode;
     modeButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.tacticalMode === mode));
     const showOts = mode === 'ots';
@@ -862,7 +901,9 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     loading = airPending = false;
     mapState = air = null;
     preferredUid = signature = undefined;
-    nextAir = 0;
+    nextAir = nextWeather = 0;
+    stations=[];
+    if(map && context().eventId)configureBase();
     localPoints = [];
     flightEntities = [];
     drawAir();
@@ -890,7 +931,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     paint();
     const epoch = generation;
     loadAir(eventId, epoch);
-    loadWeatherRadar();
+    loadWeather(eventId,epoch);
     if (loading) return;
     loading = true;
     try {
@@ -921,9 +962,17 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     setMode(btn.dataset.tacticalMode);
   }));
 
+  function setPanelState(collapsed) {
+    toggleLayersBtn.textContent='图层';
+    toggleLayersBtn.setAttribute('aria-expanded',String(!collapsed));
+  }
+  root.querySelector('#close-layers').onclick=()=>toggleLayersBtn.click();
+  root.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!stage.classList.contains('layers-collapsed'))toggleLayersBtn.click();
+  });
   toggleLayersBtn?.addEventListener('click', () => {
     const collapsed = stage.classList.toggle('layers-collapsed');
-    toggleLayersBtn.textContent = collapsed ? '展开图层' : '隐藏图层';
+    setPanelState(collapsed);
     if (map) setTimeout(() => map.invalidateSize(), 60);
   });
 
@@ -1073,11 +1122,11 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   function setVisible(nextVisible, { collapseLayers = false } = {}) {
     visible = Boolean(nextVisible);
     root.hidden = !visible;
-    if (!visible) { closeTerrain(); planner.reset(); }
+    if (!visible) closeTerrain();
     if (visible) {
       if (collapseLayers) setMode('fused');
-      stage.classList.toggle('layers-collapsed', Boolean(collapseLayers));
-      if (toggleLayersBtn) toggleLayersBtn.textContent = collapseLayers ? '展开图层' : '隐藏图层';
+      stage.classList.add('layers-collapsed');
+      setPanelState(true);
       ensureMap();
       setTimeout(() => map?.invalidateSize(), 80);
       refresh();

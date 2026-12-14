@@ -5,6 +5,7 @@ ARG OPS_REQUIREMENTS=requirements.txt
 COPY requirements.txt requirements-pilot.txt ./
 RUN pip install --no-cache-dir -r "$OPS_REQUIREMENTS" && useradd --uid 10001 --create-home ops
 COPY app ./app
+COPY toc_web/weather.py ./toc_web/weather.py
 COPY ontologies ./ontologies
 COPY web ./web
 RUN mkdir -p data && chown -R ops:ops /opt/golf-ops

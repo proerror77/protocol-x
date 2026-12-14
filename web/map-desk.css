@@ -1,0 +1,87 @@
+/* A continuous chart with a compact control rail and a folding layer inspector. */
+.tactical-workspace {
+  --ocean:#122a3e; --rail:#152f46; --chart:#a2cfe3; --aqua:#8ae5d4;
+  --rule:#30495c; --paper:#f4f9fc;
+  font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  background:var(--ocean);
+  container-type:inline-size;
+  color:var(--paper);
+}
+body.tactical-fullscreen .main-shell {height:calc(100dvh - 30px); display:flex;flex-direction:column;}
+body.tactical-fullscreen .topbar {flex:none}
+body.tactical-fullscreen main {width:100%;padding:0;flex:1;min-height:0;display:flex;flex-direction:column}
+body.tactical-fullscreen .workspace-grid {flex:1;min-height:0}
+body.tactical-fullscreen .workspace-footer,body.tactical-fullscreen .flight-top-button {display:none}
+body.tactical-fullscreen .tactical-workspace {height:100%;margin:0;border:0;border-radius:0;display:flex;flex-direction:column}
+body.tactical-fullscreen .tactical-stage {height:auto;min-height:0;flex:1}
+.tactical-workspace .tactical-toolbar {background:var(--ocean);border-bottom:1px solid var(--rule);padding:10px 15px;gap:8px}
+.tactical-workspace .tactical-toolbar > div {gap:7px;min-width:0}
+.tactical-workspace .tactical-title {font-size:17px;letter-spacing:.05em;margin-right:5px}
+.tactical-workspace .tactical-btn,#base-choice,.tactical-workspace .route-actions button {
+  min-height:34px;font-size:13px;font-weight:500;line-height:1.3;letter-spacing:0;
+  border-radius:7px;padding:6px 12px;border:1px solid #405d73;background:var(--rail);color:#e5eff7;
+}
+#base-choice {width:auto;max-width:170px;cursor:pointer}
+#traffic-control {font-size:13px;white-space:nowrap;align-items:center;gap:5px}
+#traffic-control:not([hidden]) {display:flex}
+#traffic-control input,.tactical-workspace input[type=checkbox] {accent-color:var(--aqua);width:16px;height:16px}
+.tactical-workspace .tactical-btn:hover,.tactical-workspace .route-actions button:enabled:hover {background:#244b65;border-color:#71acc7}
+.tactical-workspace button:focus-visible,#base-choice:focus-visible {outline:3px solid #ffcc79;outline-offset:2px}
+#map-route,#tactical-toggle-layers[aria-expanded=true],#map-3d[aria-pressed=true] {color:#083435;background:var(--aqua);border-color:transparent;font-weight:650}
+.tactical-workspace .tactical-btn:disabled,.tactical-workspace .route-actions button:disabled {opacity:.5;cursor:not-allowed}
+.tactical-workspace .source-strip {order:5;flex:none;background:#102639;border-top:1px solid var(--rule);font-variant-numeric:tabular-nums;padding:9px 15px;gap:8px 21px;color:#c0d5e4}
+.tactical-workspace .source-strip span {white-space:nowrap}
+.tactical-workspace .tactical-canvas-wrap {position:relative;isolation:isolate;min-height:0}
+.tactical-workspace .atlas-view {background:var(--chart)}
+#google-ground {position:absolute;inset:0}
+.using-google .tactical-map-canvas {background:transparent;clip-path:inset(0 0 28px 0)}
+.using-google .tactical-hud-bottom {bottom:44px}
+.tactical-workspace .tactical-hud-bottom {bottom:35px;z-index:450}
+.tactical-workspace .tactical-telemetry,.tactical-workspace .tactical-toast {background:#102639eb;box-shadow:0 2px 10px #1234;border:0;border-radius:6px;color:var(--paper);padding:7px 11px}
+.tactical-workspace .leaflet-control-zoom {border:none;box-shadow:0 2px 8px #142e4838;overflow:hidden;border-radius:8px}
+.tactical-workspace .leaflet-control-zoom a {background:var(--paper);color:#19374f;line-height:35px;width:36px;height:36px}
+.tactical-workspace .tactical-sidebar {background:#102639;box-shadow:-5px 0 20px #112c481c;overscroll-behavior:contain}
+.tactical-sidebar .tactical-section {padding:14px 16px;border-color:var(--rule)}
+.tactical-sidebar .tactical-section-head h3 {font-size:14px;font-weight:600;letter-spacing:.03em}
+.tactical-sidebar .tactical-layer-list {gap:0}
+.tactical-sidebar .tactical-layer-row {padding:10px 0;background:none;border:none;border-radius:0;border-bottom:1px solid #294355}
+.tactical-layer-row label {flex:1}
+.tactical-sidebar .tactical-layer-name {font-size:13px;font-weight:450}
+.tactical-workspace .layer-tools {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.layer-tools .tactical-mode-switch {display:flex;width:100%}
+.layer-tools .tactical-mode-switch button {flex:1}
+.tactical-workspace #route-panel {background:#173449;border-bottom:1px solid #436076;padding:10px 14px 12px}
+.tactical-workspace #route-panel output {font-size:15px;font-weight:600}
+.tactical-workspace #route-panel small {font-size:12px}
+.tactical-workspace .route-actions {margin-bottom:8px;gap:6px}
+.tactical-workspace .route-actions button {min-height:30px;padding:6px 10px}
+.terrain-enabled #base-choice,.terrain-enabled #traffic-control:not([hidden]) {display:none}
+@container (max-width:850px) {
+  .tactical-toolbar #tactical-refresh,.tactical-toolbar #map-airport,.tactical-toolbar #tactical-ots-pill {display:none}
+  .tactical-workspace .tactical-toolbar {padding:8px}
+  .tactical-workspace .tactical-toolbar .tactical-btn {padding:5px 8px}
+  .tactical-workspace .source-strip {overflow:auto;flex-wrap:nowrap;gap:14px;font-size:11px}
+  .tactical-workspace .tactical-stage {grid-template-columns:minmax(0,1fr)}
+  .tactical-stage .tactical-sidebar {position:absolute;right:0;inset-block:0;z-index:1100;width:min(320px,92%)}
+  .tactical-workspace .route-actions {flex-wrap:nowrap;overflow:auto}
+  .route-actions button {flex:none}
+}
+@media(max-width:1040px) {
+  body.tactical-fullscreen .main-shell {height:calc(100dvh - 84px)}
+  body.tactical-fullscreen .cockpit-kpis,body.tactical-fullscreen .connection,body.tactical-fullscreen .avatar {display:none}
+  body.tactical-fullscreen .topbar {min-height:45px;flex-wrap:nowrap;padding:6px 9px}
+  body.tactical-fullscreen .context-picker {flex:1;min-width:0}
+  body.tactical-fullscreen .topbar-actions {flex:none}
+  body.tactical-fullscreen .tactical-stage .tactical-canvas-wrap {height:100%;min-height:0}
+  body.tactical-fullscreen .tactical-sidebar {height:100%;max-height:100%}
+  body.tactical-fullscreen .tactical-stage {display:grid}
+  .tactical-workspace .tactical-telemetry {display:none}
+}
+#route-panel output {margin-right:12px}
+#route-panel small {display:inline-block;margin-top:4px}
+@container (max-width:520px) {
+  .tactical-workspace #route-panel small {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  .tactical-workspace .tactical-toolbar-right {flex:1;justify-content:space-between}
+  .tactical-workspace .tactical-toolbar-left {flex-basis:100%}
+  .tactical-workspace .tactical-toolbar .tactical-btn {flex:1;white-space:nowrap}
+}
