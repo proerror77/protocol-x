@@ -1,6 +1,7 @@
 import { createFlightBoard, hasHongKongArrivals } from './flights.js?v=reception-1';
 import { createArrivalDesk } from './arrival-desk.js?v=reception-runtime-1';
 import { createPickupDesk } from './pickup.js?v=reception-1';
+import { taskDeliveryLabel } from './transfer-context.js';
 import { createTacticalMap } from './tactical-map.js?v=terrain-1';
 import { createVideoWall } from './video-wall.js?v=vid-2';
 import { createAgentConsole } from './agent-console.js?v=review-2';
@@ -251,6 +252,8 @@ function renderTaskCard(task, arrival) {
       arrival?.flight ? taskMeta('航班', arrival.flight) : null,
       arrival?.meeting_point ? taskMeta('会合点', arrival.meeting_point) : null,
       task.pickup_at ? taskMeta('接机时间', pickupTime(task.pickup_at)) : null));
+  const delivery = taskDeliveryLabel(task, state);
+  if (delivery) card.append(create('div', 'task-description', delivery));
   const progress = create('div', 'progress-list');
   for (const item of task.progress) {
     const status = ['completed', 'done', 'confirmed'].includes(item.status) ? 'done'

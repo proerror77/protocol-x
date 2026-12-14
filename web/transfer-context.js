@@ -19,6 +19,11 @@ function deliveryLabel(response) {
   if(!(sent<=received && received<=Date.now()))return '回执时间未核实';
   return '负责人终端已收 · '+hk.format(received)+'（香港时间） · 未区分指令版本';
 }
+// Ops-only field tasks may have no Foundry projection. This label never enables actions.
+export function taskDeliveryLabel(task,{bootstrap,role}) {
+  if(bootstrap?.mode!=='pilot' || role!=='dispatcher' || !task.owner || !task.field_response)return null;
+  return 'Ops 终端回执 · '+deliveryLabel(task.field_response);
+}
 function progressLabel(steps) {
   if(!Array.isArray(steps) || !steps.length || !steps.every(step=>typeof step?.label==='string' &&
     step.label.trim() && ['done','current','pending'].includes(step.status)))return '暂无可核实节点';

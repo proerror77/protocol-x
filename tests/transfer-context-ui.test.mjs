@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {transferContext, validPosition} from '../web/transfer-context.js';
+import {taskDeliveryLabel, transferContext, validPosition} from '../web/transfer-context.js';
 import {routePlanner} from '../web/route-planner.js';
 
 const start=Date.parse('2026-12-14T00:00:00Z');
@@ -277,4 +277,18 @@ test('an initial read overtaken before the next map tick rechecks the new versio
   requests[1].resolve({...row,dispatchState:'declined',opsVersion:4});
   await first;
   assert.equal(field('response').textContent,'无法响应');
+});
+
+test('Ops card reflects same-version terminal receipt without a Foundry projection only for pilot dispatchers',t=>{
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const state={bootstrap:{mode:'pilot'},role:'dispatcher'};
+  const task={...fieldTask,version:1};
+  const pending={...task,field_response:{...task.field_response,received_at:null}};
+  assert.equal(taskDeliveryLabel(pending,state),'Ops 终端回执 · 暂无终端回执');
+  assert.match(taskDeliveryLabel(task,state),/^Ops 终端回执 · 负责人终端已收.*07:59:57.*未区分指令版本$/);
+  assert.equal(task.status,'assigned');
+  assert.equal(taskDeliveryLabel(task,{...state,role:'staff'}),null);
+  assert.equal(taskDeliveryLabel(task,{...state,bootstrap:{mode:'demo'}}),null);
+  assert.equal(taskDeliveryLabel({...task,field_response:undefined},state),null);
+  assert.equal(taskDeliveryLabel({...task,owner:null},state),null);
 });
