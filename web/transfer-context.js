@@ -135,7 +135,7 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
       :canCommit
         ?'已核对 Foundry 原请求编号与版本，确认仅补写本地 Ops 回执（不重复调用远端）。'
         :canAbort
-          ?'已核对 Foundry 仍停留在原版本且未提交，确认仅解除本地隔离（不伪造接单）。'
+          ?'已核对 Foundry 版本已推进且原请求未提交，确认仅解除本地隔离（不伪造接单）。'
           :'';
     const checkedBox=el('reconcile-confirm').checked===true;
     el('project').hidden=!canProject;

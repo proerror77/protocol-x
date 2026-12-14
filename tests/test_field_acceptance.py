@@ -500,7 +500,9 @@ def test_uncertain_cross_db_reconciliation_http_and_rns(client, monkeypatch):
 
     monkeypatch.setattr(client.app.state.foundry_bridge, "_post_gateway", gateway)
 
-    # Branch A: HTTP timeout where Foundry did NOT commit -> uncertain -> blocks duplicate -> explicit abort_uncommitted.
+    # Branch A: HTTP timeout where Foundry is still at rev=3 (no terminal proof) -> MUST STAY ISOLATED;
+    # only once Foundry revision strictly advances past expectedRevision=3 (fencing k1) with empty log
+    # may explicit abort_uncommitted clear isolation without forging acceptance.
     k1 = str(uuid4())
     resp_timeout = client.post(OPS + "/actions", headers=device, json=dict(
         action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k1,
@@ -510,26 +512,39 @@ def test_uncertain_cross_db_reconciliation_http_and_rns(client, monkeypatch):
     task_card = next(t for t in ok(client.get(OPS + "/workspace", headers=DESK))["tasks"] if t["ref"] == ref)
     assert task_card["status"] == "assigned" and task_card["version"] == 1
     assert task_card["field_sync"]["state"] == "uncertain_outcome" and task_card["field_sync"]["idempotency_key"] == k1
-    # Duplicate action is blocked with 409 without hitting Foundry again!
+    # Duplicate action with a new key is blocked with 409 without hitting Foundry again!
     assert client.post(OPS + "/actions", headers=device, json=dict(
         action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=str(uuid4()),
     )).status_code == 409
     assert len(action_posts) == 1
 
+    # At live_rev == expected_rev (3), absence of committed log does NOT prove k1 cannot still commit!
     ctx_uncertain = ok(client.get(ctx_url, headers=DESK))
     assert ctx_uncertain["syncState"] == "uncertain_outcome"
-    assert ctx_uncertain["reconciliation"]["canAbortUncommitted"] is True
+    assert ctx_uncertain["reconciliation"]["canAbortUncommitted"] is False
     assert ctx_uncertain["reconciliation"]["canCommitLocalReceipt"] is False
-    # Cannot commit local receipt when Foundry did not advance!
+    assert any("终态未执行证据" in b for b in ctx_uncertain["reconciliation"]["blockers"])
+    # Both commit_local_receipt and premature abort_uncommitted must be rejected with 409!
     assert client.post(reconcile_url, headers=DESK, json=dict(
         mode="commit_local_receipt", opsVersion=1, confirmed=True, idempotencyKey=k1, foundryRevision=3,
     )).status_code == 409
-    # Explicit abort_uncommitted clears hold without forging acceptance!
-    aborted = ok(client.post(reconcile_url, headers=DESK, json=dict(
+    assert client.post(reconcile_url, headers=DESK, json=dict(
         mode="abort_uncommitted", opsVersion=1, confirmed=True, idempotencyKey=k1, foundryRevision=3,
+    )).status_code == 409
+
+    # Once Foundry advances revision past expected_rev=3 while staying assigned (fencing k1 forever),
+    # explicit abort_uncommitted clears hold without forging acceptance!
+    leg["revision"] = 4
+    ctx_fenced = ok(client.get(ctx_url, headers=DESK))
+    assert ctx_fenced["syncState"] == "uncertain_outcome"
+    assert ctx_fenced["reconciliation"]["canAbortUncommitted"] is True
+    assert ctx_fenced["reconciliation"]["canCommitLocalReceipt"] is False
+    aborted = ok(client.post(reconcile_url, headers=DESK, json=dict(
+        mode="abort_uncommitted", opsVersion=1, confirmed=True, idempotencyKey=k1, foundryRevision=4,
     )))
     assert aborted["syncState"] == "synced" and aborted["dispatchState"] == "assigned" and aborted["opsVersion"] == 1
     assert len(action_posts) == 1
+    leg["revision"] = 3
 
     # Branch B: Signed RNS relay timeout where Foundry DID commit k2 (proven via TransferLegDispatchStateLog).
     mode["action"] = "timeout_after_commit_logged"
@@ -721,14 +736,21 @@ def test_reconciliation_hardening_in_flight_non_response_and_aborted_key(client,
         mode="abort_uncommitted", opsVersion=1, confirmed=True, idempotencyKey=k_uncertain, foundryRevision=3,
     )).status_code == 409
 
-    # Once aged past timeout + grace margin, abort_uncommitted succeeds.
+    # Once aged past timeout + grace margin AND still at expected_rev=3, abort_uncommitted MUST STILL
+    # refuse because absence of a committed log at expected_rev=3 does not prove terminal non-execution!
     with client.app.state.store.connect(write=True) as conn:
         conn.execute(
             "UPDATE field_action_journal SET updated_at=? WHERE event_id=? AND idempotency_key=?",
             (now(-60), EVENT, k_uncertain),
         )
-    ok(client.post(OPS + "/transfers/transfer-001/context/reconcile", headers=DESK, json=dict(
+    assert client.post(OPS + "/transfers/transfer-001/context/reconcile", headers=DESK, json=dict(
         mode="abort_uncommitted", opsVersion=1, confirmed=True, idempotencyKey=k_uncertain, foundryRevision=3,
+    )).status_code == 409
+
+    # Only once Foundry revision strictly advances past expected_rev=3 (fencing k_uncertain) does abort succeed.
+    leg["revision"] = 4
+    ok(client.post(OPS + "/transfers/transfer-001/context/reconcile", headers=DESK, json=dict(
+        mode="abort_uncommitted", opsVersion=1, confirmed=True, idempotencyKey=k_uncertain, foundryRevision=4,
     )))
 
     # Reusing the aborted idempotency_key for a different task/request must fail closed with 409!
@@ -759,3 +781,262 @@ def test_reconciliation_hardening_in_flight_non_response_and_aborted_key(client,
 
     monkeypatch.setattr(client.app.state.foundry_bridge, "_post_gateway", lambda *a, **k: (503, {"error": "down"}))
     assert client.get(f"{OPS}/transfers/{other_id}/context", headers=DESK).status_code == 503
+
+
+def test_uncertain_same_key_retry_and_phase4_never_drops_remote_commit(client, monkeypatch):
+    actor, device = member(client, "重试核对员")
+    created = ok(client.post(FIELD + "/dispatch", headers=DESK, json=dict(
+        request_id=str(uuid4()), person_id=actor, title="终态重试任务", location="东门")))
+    ref = created["target_ref"]
+    task_id = ref["id"]
+    leg = dict(
+        ref=dict(type="TransferLeg", id=task_id),
+        revision=3,
+        properties=dict(id=task_id, eventId=EVENT, driverId=actor, dispatchState="assigned",
+                        passengers=1, sourceSystem="golf_ops", sourceId=task_id),
+    )
+    state_logs = []
+    action_calls = []
+    gw = {"mode": "timeout"}
+
+    def gateway(path, payload, **kwargs):
+        if path == "/ontology/functions":
+            return 200, dict(
+                eventId=EVENT, transferId=task_id, revision=leg["revision"],
+                dispatchState=leg["properties"]["dispatchState"], passengers=1,
+                driver=dict(id=actor, callsign="重试核对员", role="staff", suspended=False),
+                vehicle=None, origin=None, destination=None, meetingName=None, hotelName=None, position=None, gaps=[],
+            )
+        if path == "/ontology/query":
+            q = payload["query"]
+            if q["type"] == "TransferLeg":
+                return 200, {"items": [leg]} if q.get("where", {}).get("id") == task_id else {"items": []}
+            if q["type"] == "TransferLegDispatchStateLog":
+                w = q.get("where") or {}
+                return 200, {"items": [r for r in state_logs if r["properties"]["processId"] == w.get("processId")
+                                       and r["properties"]["requestId"] == w.get("requestId")]}
+            return 200, {"items": []}
+        assert path == "/ontology/actions"
+        action_calls.append(payload)
+        if gw["mode"] == "timeout":
+            raise OSError("gateway timeout")
+        if gw["mode"] == "reject_409":
+            return 409, {"detail": "revision conflict"}
+        if gw["mode"] == "commit_ok":
+            leg["revision"] += 1
+            leg["properties"]["dispatchState"] = "acknowledged"
+            state_logs.append(dict(
+                ref=dict(type="TransferLegDispatchStateLog", id="log-retry-1"),
+                revision=1,
+                properties=dict(
+                    id="log-retry-1", processId=task_id, property="dispatchState",
+                    oldState="assigned", newState="acknowledged",
+                    action="AcceptTransfer", requestId=payload["requestId"], actor=actor,
+                ),
+            ))
+            return 200, {"ok": True}
+        if gw["mode"] == "commit_after_tampered_journal":
+            # Simulate an unexpected status drift before Phase 4 while Foundry actually committed.
+            with client.app.state.store.connect(write=True) as conn:
+                conn.execute(
+                    "UPDATE field_action_journal SET status='aborted' WHERE event_id=? AND idempotency_key=?",
+                    (EVENT, payload["requestId"]),
+                )
+            leg["revision"] += 1
+            leg["properties"]["dispatchState"] = "declined"
+            state_logs.append(dict(
+                ref=dict(type="TransferLegDispatchStateLog", id="log-retry-2"),
+                revision=1,
+                properties=dict(
+                    id="log-retry-2", processId=task_id, property="dispatchState",
+                    oldState="assigned", newState="declined",
+                    action="DeclineTransfer", requestId=payload["requestId"], actor=actor,
+                ),
+            ))
+            return 200, {"ok": True}
+        raise AssertionError(gw["mode"])
+
+    monkeypatch.setattr(client.app.state.foundry_bridge, "_post_gateway", gateway)
+
+    # 1. Timeout leaves journal uncertain; retrying same key with different action is rejected (409).
+    k1 = str(uuid4())
+    assert client.post(OPS + "/actions", headers=device, json=dict(
+        action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k1,
+    )).status_code == 502
+    assert client.post(OPS + "/actions", headers=device, json=dict(
+        action_type="decline_response", target_ref=ref, expected_version=1, idempotency_key=k1,
+    )).status_code == 409
+    assert len(action_calls) == 1
+
+    # 2. Same actor retrying exact same (k1, acknowledge) receives terminal 409 -> clears journal to aborted!
+    gw["mode"] = "reject_409"
+    assert client.post(OPS + "/actions", headers=device, json=dict(
+        action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k1,
+    )).status_code == 409
+    assert len(action_calls) == 2
+    assert action_calls[1]["input"]["expectedRevision"] == 3
+    with client.app.state.store.connect() as conn:
+        assert conn.execute(
+            "SELECT status FROM field_action_journal WHERE event_id=? AND idempotency_key=?",
+            (EVENT, k1),
+        ).fetchone()["status"] == "aborted"
+
+    # 3. After timeout, if slow Foundry request finishes committing k2 before same-key retry,
+    #    the retry detects commit via read-only log check (ZERO duplicate /ontology/actions POSTs) and commits locally.
+    gw["mode"] = "timeout"
+    k2 = str(uuid4())
+    assert client.post(OPS + "/actions", headers=device, json=dict(
+        action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k2,
+    )).status_code == 502
+    assert len(action_calls) == 3
+    leg["revision"] = 4
+    leg["properties"]["dispatchState"] = "acknowledged"
+    state_logs.append(dict(
+        ref=dict(type="TransferLegDispatchStateLog", id="log-late"),
+        revision=1,
+        properties=dict(
+            id="log-late", processId=task_id, property="dispatchState",
+            oldState="assigned", newState="acknowledged",
+            action="AcceptTransfer", requestId=k2, actor=actor,
+        ),
+    ))
+    done = ok(client.post(OPS + "/actions", headers=device, json=dict(
+        action_type="acknowledge", target_ref=ref, expected_version=1, idempotency_key=k2,
+    )))
+    assert done["status"] == "committed" and done["result"]["object_version"] == 2
+    assert len(action_calls) == 3  # No duplicate Foundry action write!
+
+    # 4. If Phase 3 commits remotely while journal drifted away from in_flight, Phase 4 MUST restore
+    #    remote_committed_local_failed (never leaving a confirmed remote commit silently in aborted).
+    created2 = ok(client.post(FIELD + "/dispatch", headers=DESK, json=dict(
+        request_id=str(uuid4()), person_id=actor, title="Phase4 恢复任务", location="西门")))
+    ref2 = created2["target_ref"]
+    task_id = ref2["id"]
+    leg["ref"] = dict(type="TransferLeg", id=task_id)
+    leg["revision"] = 6
+    leg["properties"] = dict(id=task_id, eventId=EVENT, driverId=actor, dispatchState="assigned",
+                             passengers=1, sourceSystem="golf_ops", sourceId=task_id)
+    gw["mode"] = "commit_after_tampered_journal"
+    k3 = str(uuid4())
+    assert client.post(OPS + "/actions", headers=device, json=dict(
+        action_type="decline_response", target_ref=ref2, expected_version=1, idempotency_key=k3,
+    )).status_code == 503
+    with client.app.state.store.connect() as conn:
+        j_row = conn.execute(
+            "SELECT status FROM field_action_journal WHERE event_id=? AND idempotency_key=?",
+            (EVENT, k3),
+        ).fetchone()
+        assert j_row["status"] == "remote_committed_local_failed"
+    rec = ok(client.post(f"{OPS}/transfers/{task_id}/context/reconcile", headers=DESK, json=dict(
+        mode="commit_local_receipt", opsVersion=1, confirmed=True, idempotencyKey=k3, foundryRevision=7,
+    )))
+    assert rec["syncState"] == "synced" and rec["opsVersion"] == 2 and rec["dispatchState"] == "declined"
+
+
+def test_direct_transfer_writers_blocked_during_active_journal(client, monkeypatch):
+    # Gate ArrivalDesk.save, ArrivalDesk.confirm, field_tasks.release_arrival, RNS dispatch_arrival,
+    # pickup_scenario.approve, and transfer_context.bind while a TransferLeg has an active journal.
+    from datetime import datetime, timedelta
+    from app.flights import AIRPORT_TZ
+    from app.ptt_agent import record_incident
+
+    frozen = datetime(2026, 11, 23, 14, 0, tzinfo=AIRPORT_TZ)
+    monkeypatch.setattr("app.pickup_scenario.now_at_airport", lambda: frozen)
+
+    ev = "golf-hkg-arrivals-demo"
+    ops_ev = f"/api/events/{ev}"
+    field_ev = f"/api/field/events/{ev}"
+    ch = ok(client.post(field_ev + "/channels", headers=DESK, json={"name": "隔离接机频道"}))["id"]
+
+    def ev_member(name, role="staff"):
+        person = ok(client.post(field_ev + "/people", headers=DESK, json={
+            "name": name, "callsign": name, "role": role, "channel_ids": [ch],
+        }))
+        dev = ok(client.post("/api/field/bind", json={"code": person["binding_code"]}))
+        return person["actor"], {"Authorization": "Bearer " + dev["session_token"]}
+
+    _, disp_hdr = ev_member("接机调度", "dispatcher")
+    driver_id, _ = ev_member("接机司机")
+    greeter_id, greeter_hdr = ev_member("接机迎宾")
+    player_id = str(uuid4())
+    task_id = str(uuid4())
+    plan_body = {
+        "expected_version": 0, "players": [{"id": player_id, "name": "隔离球员"}],
+        "flight": "CX 888", "flight_date": "2026-11-23", "driver": driver_id, "greeter": greeter_id,
+        "vehicle_id": "arrival-van-1", "meeting_point": "接待点 A", "synthetic": True,
+        "hotel": {"name": "演练酒店", "address": "演练地址", "check_in": "2026-11-23",
+                  "check_out": "2026-11-24", "transfer_minutes": 25},
+    }
+    ok(client.put(f"{ops_ev}/arrival-plans/{task_id}", headers=disp_hdr, json=plan_body))
+
+    # Prepare a valid pickup scenario preview before inserting the active journal.
+    store = client.app.state.store
+    snapshot = {"state": "current", "date": "2026-11-23", "source_updated_at": frozen.isoformat(),
+                "arrivals": [{"flights": ["CX 888"], "status": "at_gate", "scheduled": "14:00", "actual": "14:00"}]}
+    with store.connect(write=True) as conn:
+        conn.execute("INSERT INTO objects VALUES (?,?,?,?,1,?)", (
+            ev, "golf.v1", "Vehicle", "spare-lock-test",
+            dump({"callsign": "隔离备用车", "seats": 8, "readiness": "available"}),
+        ))
+    client.app.state.reception.pickup.observe(snapshot)
+    record_incident(store.path, client.app.state.definitions, ch,
+                    {"track_sid": "TR_Lock", "actor": greeter_id, "text": "CX 888 车辆异常，请协助。"})
+    incident = ok(client.get(f"{field_ev}/channels/{ch}/dispatch", headers=disp_hdr))["incidents"][0]
+    scen_url = f"{field_ev}/channels/{ch}/incidents/{incident['id']}/scenario"
+    preview = ok(client.post(scen_url, headers=disp_hdr, json={"alternate_point": "接待点 B"}))
+
+    # Insert an active in_flight journal (simulating the unlocked Phase 3 remote-write window).
+    with store.connect(write=True) as conn:
+        conn.execute("""
+            INSERT INTO field_action_journal(
+                event_id, idempotency_key, task_id, ontology_id, object_type, action_type,
+                actor, actor_role, actor_name, actor_has_device, channel, request_fingerprint,
+                request_json, expected_ops_version, expected_driver, expected_vehicle,
+                non_passenger, expected_foundry_revision, status, created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'in_flight',?,?)
+        """, (
+            ev, "lock-key-1", task_id, "golf.v1", "TransferLeg", "acknowledge",
+            driver_id, "staff", "接机司机", 1, "http", "fp-lock", "{}",
+            1, driver_id, "arrival-van-1", 0, 3, now(), now(),
+        ))
+
+    # 1. ArrivalDesk.save() must return 409 and NOT bump objects.version!
+    assert client.put(f"{ops_ev}/arrival-plans/{task_id}", headers=disp_hdr, json={
+        **plan_body, "expected_version": 1, "expected_task_version": 1,
+    }).status_code == 409
+
+    # 2. field_tasks.release_arrival() must return 409!
+    assert client.post(field_ev + "/dispatch/arrival", headers=disp_hdr, json={
+        "task_id": task_id, "expected_version": 1, "request_id": str(uuid4()),
+    }).status_code == 409
+
+    # 3. RNS op="dispatch_arrival" must return 409!
+    rns_payload = {"op": "dispatch_arrival", "expected_version": 1, "parameters": {"task_id": task_id, "request_id": str(uuid4())}}
+    rns_idem = str(uuid4())
+    assert client.post("/api/rns/v1/envelopes", headers=DESK, json={
+        "schema": "protocol-x.rns.envelope/v1",
+        "envelope_id": str(uuid4()),
+        "kind": "task",
+        "event_id": ev,
+        "actor": "demo-dispatcher",
+        "device_id": "desk-1",
+        "created_at": now(),
+        "idempotency_key": rns_idem,
+        "fingerprint": hashlib.sha256(dump([ev, "task", "demo-dispatcher", rns_idem, rns_payload]).encode()).hexdigest(),
+        "payload": rns_payload,
+    }).status_code == 409
+
+    # 4. ArrivalDesk.confirm() (/stages) must return 409!
+    assert client.post(f"{ops_ev}/arrival-plans/{task_id}/stages", headers=greeter_hdr, json={
+        "stage": "met", "expected_version": 1, "player_ids": [player_id], "request_id": str(uuid4()),
+    }).status_code == 409
+
+    # 5. pickup_scenario.approve() must return 409!
+    assert client.post(f"{scen_url}/{preview['id']}/approve", headers=disp_hdr, json={
+        "option": "reserve", "request_id": str(uuid4()),
+    }).status_code == 409
+
+    # Confirm objects.version remained completely untouched at v1 across all 5 blocked write attempts!
+    with store.connect() as conn:
+        ver = conn.execute("SELECT version FROM objects WHERE event_id=? AND id=?", (ev, task_id)).fetchone()["version"]
+        assert ver == 1

@@ -370,11 +370,11 @@ test('uncertain cross-DB outcome distinguishes unknown response from terminal de
   assert.equal(field('reconcile').hidden,true);
 
   const uncertainAbort={
-    ...row,opsVersion:4,revision:9,dispatchState:'assigned',canBind:false,conflict:false,position:null,
+    ...row,opsVersion:4,revision:10,dispatchState:'assigned',canBind:false,conflict:false,position:null,
     syncState:'uncertain_outcome',gaps:['存在跨库提交结果未知的待对账请求'],
     reconciliation:{
       state:'uncertain_outcome',canProject:false,canCommitLocalReceipt:false,canAbortUncommitted:true,
-      opsTaskId:'b',opsOwner:driver.id,opsVersion:4,opsStatus:'assigned',foundryRevision:9,blockers:[],
+      opsTaskId:'b',opsOwner:driver.id,opsVersion:4,opsStatus:'assigned',foundryRevision:10,blockers:[],
       pendingAction:{idempotencyKey:'req-2',actionType:'decline_response',actor:driver.id,channel:'http',
         expectedOpsVersion:4,expectedFoundryRevision:9},
     },
@@ -385,9 +385,9 @@ test('uncertain cross-DB outcome distinguishes unknown response from terminal de
   field('reconcile-confirm').checked=true;field('reconcile-confirm').onchange();
   const aborting=field('abort-uncertain').onclick();
   assert.deepEqual(JSON.parse(requests.at(-1).options.body),{
-    mode:'abort_uncommitted',opsVersion:4,confirmed:true,idempotencyKey:'req-2',foundryRevision:9,
+    mode:'abort_uncommitted',opsVersion:4,confirmed:true,idempotencyKey:'req-2',foundryRevision:10,
   });
-  requests.at(-1).resolve({...row,opsVersion:4,revision:9,dispatchState:'assigned',syncState:'synced',reconciliation:null});
+  requests.at(-1).resolve({...row,opsVersion:4,revision:10,dispatchState:'assigned',syncState:'synced',reconciliation:null});
   await aborting;
   assert.equal(task.version,4);
   assert.equal(task.status,'assigned');

@@ -361,6 +361,7 @@ def register(app, settings, store, definitions, identity):
                 # Serialize only the final CAS with the existing Ops one-writer protocol.
                 with store.connect(write=True) as conn:
                     _require(snapshot(conn, context, user) == local)
+                    field_reconcile.require_no_active_journal(conn, context.event_id, context.transfer_id)
                     yield
 
             result = context.read(local, allow, store) if body is None else context.bind(local, body, finalize, store)

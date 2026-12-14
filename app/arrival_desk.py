@@ -14,6 +14,7 @@ from pydantic import AwareDatetime, Field, StringConstraints, UUID4, model_valid
 from starlette.concurrency import run_in_threadpool
 
 from .bindings import event_and_definition, project_task, ref_of, resolve, task_rows
+from .field_reconcile import require_no_active_journal
 from .flights import AIRPORT_TZ, HKG_EVENTS
 from .models import StrictModel
 from .pickup_watch import arrival_time, flight_number
@@ -412,6 +413,7 @@ class ArrivalDesk:
                 "service_facts": task.get("service_facts", stages),
             })
             if old:
+                require_no_active_journal(conn, event_id, task_id)
                 conn.execute("UPDATE objects SET version=version+1,data=? WHERE event_id=? AND ontology_id=? AND object_type='TransferLeg' AND id=?",
                              (dump(task), event_id, ref["ontology_id"], task_id))
             else:
@@ -468,6 +470,7 @@ class ArrivalDesk:
                     if previous["actor"] != user["actor"] or previous["fingerprint"] != fingerprint:
                         raise HTTPException(409, "请求编号已用于其他操作")
                     return json.loads(previous["data"])["result"]
+            require_no_active_journal(conn, event_id, task_id)
             progress = reception_progress.records(plan, task, stages)
             if len(set(selected)) != len(selected) or not set(selected).issubset(progress):
                 raise HTTPException(422, "请选择当前接待卡上的不同球员")

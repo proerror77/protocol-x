@@ -19,7 +19,7 @@ from .bindings import can_read_task, event_and_definition, project_task, ref_of,
 from .channel_attachments import MEDIA_TYPES, POSTER_BYTES, VIDEO_MS, mp4_duration, valid_jpeg
 from .channel_feed import bump_feed
 from .field import stamp
-from .field_reconcile import install_field_reconcile_schema, record_pending_field_task
+from .field_reconcile import install_field_reconcile_schema, record_pending_field_task, require_no_active_journal
 from .field_tasks import ArrivalDispatchInput, DispatchInput
 from .models import ActionInput, ActionParameters, MessageInput, ObjectRef, StrictModel
 from .ptt_agent import field_recipients, record_incident_in_conn, write_instruction
@@ -731,6 +731,7 @@ class EnvelopeProcessor:
             })
             if not can_read_task(row, definition, user):
                 raise HTTPException(404, "找不到可访问的任务")
+            require_no_active_journal(conn, event_id, row["id"])
             data = json.loads(row["data"])
             recipients = field_recipients(row, definition)
             if (

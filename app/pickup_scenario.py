@@ -9,6 +9,7 @@ from pydantic import Field, UUID4
 
 from .reception_progress import started as reception_started
 from .arrival_desk import Name, history, reception_window
+from .field_reconcile import require_no_active_journal
 from .bindings import can_read_task, ref_of, task_rows
 from .field import digest
 from .flights import AIRPORT_TZ
@@ -221,6 +222,7 @@ def register_pickup_scenario(app, desk, field, identity):
             if local_time(previewed["expires_at"]) <= approved_at:
                 raise HTTPException(409, "推演已过期，请重新比较")
             row, definition, state, _, _ = pickup_state(conn, desk, event, incident, user, approved_at)
+            require_no_active_journal(conn, event, row["id"])
             if digest(dump(state)) != run["fingerprint"]:
                 raise HTTPException(409, "航班、任务或车辆状态已变化，请重新比较")
             option = next(item for item in previewed["options"] if item["id"] == body.option)

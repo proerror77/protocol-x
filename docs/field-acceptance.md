@@ -15,9 +15,10 @@ python -m pytest -q tests/test_field_acceptance.py tests/test_field_sources.py t
 3. 独立的本地现场任务送达后，调度员能读到接收时间，任务仍待接单且版本不变。模拟 Foundry 拒绝首次接单时，Ops 回滚。再次明确提交成功后，任务版本只前进一次，现场进度不变。同一请求重放返回原回执，用新请求编号重送旧版本会被拒绝。
 4. 已启用任务联动的主模式下，带签名的 RNS 接单和拒单由网关代传时，Foundry 收到的是经核实的原发送人身份。查询失败、指派不符或远端版本冲突时，本地任务、业务回执和信封记录一起回滚。成功后重复发送同一信封或通过 HTTP 重试同一请求，均复用原回执。
 5. 新建的 Ops 现场任务（HTTP 或 RNS 派单）在 Foundry 尚无对应投影时，标记为 `pending_projection`（待同步）：终端送达回执仍可独立记录；接单/拒单、站点绑定与备选资源核对全部暂缓；若 Foundry 尚未核实活动或负责人的有效成员资格，投影入口阻断且禁止自动创建或绑定人员。仅在核实原派单回执、活动与成员资格并由指挥员勾选确认后，通过 `POST /api/events/{event_id}/transfers/{transfer_id}/context/reconcile`（`mode=project_field_task`）调用 `CreateTransferLeg` 投影并独立回读。
-6. HTTP 或签名 RNS 的主模式接单/拒单在调用 Foundry 前先落盘 `field_action_journal` 意图记录；若远端超时/5xx（`uncertain`）或远端成功后本地提交失败（`remote_committed_local_failed`），任务自动进入 `uncertain_outcome` 隔离态，阻断重复提交并禁止伪造确认。对账必须同时核对原任务、活动、负责人、车辆、Ops 版本、Foundry 版本与原请求编号：
+6. HTTP 或签名 RNS 的主模式接单/拒单在调用 Foundry 前先落盘 `field_action_journal` 意图记录；在活跃对账记录未结前，所有其他 `TransferLeg` 写入路径（含 `replace_resource`、接机计划保存与阶段确认、接机派发、接机推演下达与站点绑定）均返回 409 隔离；若远端超时/5xx（`uncertain`）或远端成功后本地提交失败（`remote_committed_local_failed`），任务自动进入 `uncertain_outcome` 隔离态，阻断新请求提交并禁止伪造确认。对账必须同时核对原任务、活动、负责人、车辆、Ops 版本、Foundry 版本与原请求编号：
    - 仅当 `remote_committed_local_failed` 或 `TransferLegDispatchStateLog` 唯一命中原 `requestId` 且远端推进至 `expectedRevision + 1` 时，才允许由指挥员确认执行 `commit_local_receipt` 补写原回执（含 RNS 信封去重记录），不再重复写 Foundry；
-   - 仅当远端停留在 `expectedRevision` 且 `dispatchState=assigned`、过程日志确认无该 `requestId` 时，才允许执行 `abort_uncommitted` 解除隔离（不伪造接单）；
+   - 当远端仍停留在 `expectedRevision` 且过程日志为空时，仅能说明尚未落盘而非终态未执行，**继续保持隔离**（禁止提前解除隔离）；可由原请求人使用同一 `idempotency_key` 与同一请求体按原 `expectedRevision` 幂等重放以获得远端终态（已落盘回执、单次提交或 4xx 终态拒绝）；
+   - 仅当远端版本已严格推进至 `liveRevision > expectedRevision`（对原 `expectedRevision` 形成终态围栏）且 `dispatchState=assigned`、过程日志确认无该 `requestId` 时，才允许执行 `abort_uncommitted` 解除隔离（不伪造接单）；
    - 若远端状态变化但无法证实由原 `requestId` 提交，继续保持隔离并拒绝任何补写或解封。
 
 ## 验收边界

@@ -10,7 +10,7 @@ from pydantic import UUID4, Field, field_validator
 
 from .bindings import can_read_task, event_and_definition, project_task
 from .field import DirectInput, clean, digest, expiry, stamp
-from .field_reconcile import install_field_reconcile_schema, record_pending_field_task
+from .field_reconcile import install_field_reconcile_schema, record_pending_field_task, require_no_active_journal
 from .models import StrictModel
 from .ptt_agent import field_recipients
 from .store import dump
@@ -144,6 +144,7 @@ def register_field_tasks(app, field, identity):
                     raise HTTPException(409, "此请求编号已经用于其他派单")
                 return json.loads(previous["data"])
             row, definition = get_task(conn, event_id, str(body.task_id), user)
+            require_no_active_journal(conn, event_id, row["id"])
             data = json.loads(row["data"])
             recipients = field_recipients(row, definition)
             if (not data.get("arrival_managed") or data.get("arrival_dispatched_at") or row["version"] != body.expected_version
