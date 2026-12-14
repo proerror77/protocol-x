@@ -183,9 +183,33 @@ def create_app(db_path=None):
     field_sources.register(app, settings, store, definitions, identity, field, transport)
     if tak and tak.ptt_events:
         register_tak_ptt(app, store, transport, settings.media)
+
+    def forward_task(conn, event_id, body, user, bridge, *, from_rns=False):
+        # Called only for a new local receipt, before committing it or the RNS envelope.
+        guarded = (body.target_ref.object_type == "TransferLeg"
+                   and body.action_type in ("acknowledge", "decline_response")
+                   and transfer_context.enabled(settings, bridge))
+        if bridge is None or (from_rns and not guarded):
+            return None
+        _, definition = event_and_definition(conn, event_id, definitions)
+        row = resolve(conn, event_id, body.target_ref.model_dump())
+        data = json.loads(row["data"])
+        binding = definition["binding"]
+        pickup_at = data.get(binding.get("pickup_time"))
+        if bridge.settings.mode == "primary":
+            assignment = None
+            if guarded:
+                # Neither response changes the assignment checked in this transaction.
+                assignment = TransferAssignment(
+                    driver=data[binding["owner"]], vehicle=data[binding["resource"]],
+                    non_passenger=bool(data.get("field_response")) and data[binding["required_capacity"]] == 0,
+                )
+            bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at, assignment=assignment)
+        return pickup_at  # HTTP shadow forwarding runs only after the local commit.
+
     rns_processor = EnvelopeProcessor(
         store, definitions, field,
-        arrival_desk=reception, tak_transport=transport, voice_archive=voice_archive,
+        arrival_desk=reception, tak_transport=transport, voice_archive=voice_archive, forward_task=forward_task,
     )
     app.state.rns_processor = rns_processor
     register_rns_envelopes(app, identity, rns_processor)
@@ -411,22 +435,7 @@ def create_app(db_path=None):
             # Local checks and replay detection must precede any remote mutation.
             # A primary rejection rolls back the uncommitted local projection.
             if active_bridge is not None and not deduplicated:
-                _, definition = event_and_definition(conn, event_id, definitions)
-                row = resolve(conn, event_id, body.target_ref.model_dump())
-                data = json.loads(row["data"])
-                binding = definition["binding"]
-                pickup_at = data.get(binding.get("pickup_time"))
-                if active_bridge.settings.mode == "primary":
-                    assignment = None
-                    if (body.target_ref.object_type == "TransferLeg"
-                            and body.action_type in ("acknowledge", "decline_response")
-                            and transfer_context.enabled(settings, active_bridge)):
-                        # Neither response changes the assignment checked in this transaction.
-                        assignment = TransferAssignment(
-                            driver=data[binding["owner"]], vehicle=data[binding["resource"]],
-                            non_passenger=bool(data.get("field_response")) and data[binding["required_capacity"]] == 0,
-                        )
-                    active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at, assignment=assignment)
+                pickup_at = forward_task(conn, event_id, body, user, active_bridge)
         if active_bridge is not None and active_bridge.settings.mode == "shadow" and not deduplicated:
             active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
         return receipt

@@ -215,7 +215,8 @@ def _as_uuid4_str(value: str, label="编号") -> str:
 
 
 class EnvelopeProcessor:
-    def __init__(self, store, definitions, field, *, arrival_desk=None, tak_transport=None, voice_archive=None, foundry_bridge=None):
+    def __init__(self, store, definitions, field, *, arrival_desk=None, tak_transport=None, voice_archive=None,
+                 foundry_bridge=None, forward_task=None):
         self.store = store
         self.definitions = definitions
         self.field = field
@@ -223,6 +224,7 @@ class EnvelopeProcessor:
         self.tak_transport = tak_transport
         self.voice_archive = voice_archive
         self.foundry_bridge = foundry_bridge
+        self.forward_task = forward_task
         self._app = None
         with store.connect(write=True) as conn:
             install_rns_envelope_schema(conn)
@@ -554,6 +556,8 @@ class EnvelopeProcessor:
                 new_id_fn=lambda prefix: f"{prefix}-{uuid4().hex}",
                 enrich_conflict=True,
             )
+            if not dedup and self.forward_task is not None:
+                self.forward_task(conn, event_id, action_input, user, self._get_foundry_bridge(), from_rns=True)
             return {"receipt": receipt, "deduplicated_by_key": dedup}
 
         if op == "dispatch":
