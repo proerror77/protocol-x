@@ -317,10 +317,12 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     map.on('mousemove', (e) => {
       telemetry.textContent = `LAT ${e.latlng.lat.toFixed(5)}  LON ${e.latlng.lng.toFixed(5)}  Z${map.getZoom()}`;
     });
-    map.on('zoomend', () => {
+    function showCenter() {
       const c = map.getCenter();
       telemetry.textContent = `LAT ${c.lat.toFixed(5)}  LON ${c.lng.toFixed(5)}  Z${map.getZoom()}`;
-    });
+    }
+    showCenter();
+    map.on('moveend mouseout',showCenter);
     map.on('click', (e) => {
       if (planner.pick([e.latlng.lat, e.latlng.lng]) || !dropMode) return;
       pendingLatLng = e.latlng;
@@ -395,12 +397,17 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       if(overlayUrl)activeTileOverlay=window.L.tileLayer(overlayUrl,{maxZoom:cfg.maxZoom,opacity:.85}).addTo(map);
     }
     if(remember)try{localStorage.setItem('toc-base-v2',key);}catch{}
-    field('base-status').textContent=cfg.label;
+    showBaseStatus();
     field('base-status').classList.add('fresh');
   }
 
   selectBase.onchange=()=>setBasemap(selectBase.value,true);
   field('traffic').onchange=()=>ground.toggle(field('traffic').checked);
+  function showBaseStatus() {
+    const label=BASEMAPS[activeBasemapKey]?.label || '底图加载中';
+    field('base-status').textContent=mode==='ots'?'OpenTAKServer':
+      terrainRequest?(config?.atlas?'香港街道 · 本地地形':'Cesium 地形'):label;
+  }
   function renderBasemapControls() {
     basemapContainer.replaceChildren();
     selectBase.replaceChildren();
@@ -570,6 +577,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     const point = link && mapState?.entities.find(item => item.uid === link.uid && item.layer === 'friendly_pli');
     field('route').hidden = context().role !== 'dispatcher';
     field('route').disabled=config?.canPlan===false;
+    field('route').title=field('route').disabled?'道路规划服务未配置':'选择起终点并规划路线';
     planner.observe(point && valid(point) ? point : null);
     field('task').textContent = task ? task.title : '任务定位';
     field('check').disabled = !task;
@@ -841,6 +849,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     if (restore && terrain) view = terrain.view();
     terrainRequest.abort();
     terrainRequest = terrain = null;
+    showBaseStatus();
     terrainHost.hidden = true;
     root.classList.remove('terrain-enabled');
     toggleTerrain.textContent = '3D 地形';
@@ -854,6 +863,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     if (dropMode) dropPointBtn.click();
     const request = new AbortController();
     terrainRequest = request;
+    showBaseStatus();
     terrainHost.hidden = false;
     terrainHost.textContent = '正在加载三维地形…';
     root.classList.add('terrain-enabled');
@@ -885,6 +895,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   function setMode(nextMode) {
     if (nextMode === 'ots') closeTerrain();
     mode = nextMode;
+    showBaseStatus();
     modeButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.tacticalMode === mode));
     const showOts = mode === 'ots';
     otsFrame.hidden = !showOts;
