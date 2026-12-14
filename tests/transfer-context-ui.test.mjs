@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {taskDeliveryLabel, transferContext, validPosition} from '../web/transfer-context.js';
+import {taskDeliveryLabel, taskSyncLabel, transferContext, validPosition} from '../web/transfer-context.js';
 import {routePlanner} from '../web/route-planner.js';
 
 const start=Date.parse('2026-12-14T00:00:00Z');
@@ -291,4 +291,138 @@ test('Ops card reflects same-version terminal receipt without a Foundry projecti
   assert.equal(taskDeliveryLabel(task,{...state,bootstrap:{mode:'demo'}}),null);
   assert.equal(taskDeliveryLabel({...task,field_response:undefined},state),null);
   assert.equal(taskDeliveryLabel({...task,owner:null},state),null);
+  assert.match(taskSyncLabel({...task,field_sync:{state:'pending_projection'}},state),/待投影/);
+  assert.match(taskSyncLabel({...task,field_sync:{state:'uncertain_outcome'}},state),/提交结果未知/);
+  assert.equal(taskSyncLabel({...task,field_sync:{state:'pending_projection'}},{...state,role:'staff'}),null);
+  assert.equal(taskSyncLabel({...task,field_sync:{state:'uncertain_outcome'}},{...state,bootstrap:{mode:'demo'}}),null);
+  assert.equal(taskSyncLabel(task,state),null);
+});
+
+test('pending Foundry projection stays isolated, preserves Ops terminal receipt, and projects only after checkbox confirmation',async t=>{
+  const {read,field,requests,state}=setup(t);
+  const task=Object.assign(state.data.tasks[1],fieldTask,{version:3,field_sync:{state:'pending_projection'}});
+  const pendingRow={
+    ...row,revision:null,driver:null,vehicle:null,position:null,nonPassenger:true,passengers:0,
+    canBind:false,conflict:false,syncState:'pending_projection',
+    gaps:['Foundry 尚无对应任务投影（待同步），接单/拒单与路线核对均已隔离暂缓'],
+    reconciliation:{
+      state:'pending_projection',canProject:true,canCommitLocalReceipt:false,canAbortUncommitted:false,
+      dispatchReceiptId:'receipt-1',opsTaskId:'b',opsOwner:driver.id,opsVersion:3,opsStatus:'assigned',
+      foundryRevision:null,blockers:[],
+    },
+  };
+  await read(pendingRow);
+  assert.match(field('sync').textContent,/待同步至 Foundry/);
+  assert.match(field('response').textContent,/暂缓确认/);
+  assert.match(field('delivery').textContent,/负责人终端已收/);
+  assert.equal(field('progress').textContent,'已确认 1/3 · 出发');
+  assert.ok(field('focus').disabled && field('route').disabled && field('pick').hidden);
+  assert.ok(!field('reconcile').hidden && !field('project').hidden && field('project').disabled);
+  await field('project').onclick();
+  assert.equal(requests.length,1);
+  field('reconcile-confirm').checked=true;field('reconcile-confirm').onchange();
+  assert.equal(field('project').disabled,false);
+  const projecting=field('project').onclick();
+  await field('project').onclick();
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].url,'/api/events/golf/transfers/b/context/reconcile');
+  assert.deepEqual(JSON.parse(requests[1].options.body),{
+    mode:'project_field_task',opsVersion:3,confirmed:true,dispatchReceiptId:'receipt-1',
+  });
+  requests[1].resolve({...row,revision:1,nonPassenger:true,passengers:0,vehicle:null,syncState:'synced',reconciliation:null,gaps:[]});
+  await projecting;
+  assert.match(field('status').textContent,/已核实并投影至 Foundry/);
+  assert.equal(field('sync').textContent,'Ops 与 Foundry 已核对一致');
+  assert.equal(field('reconcile').hidden,true);
+  assert.equal(task.field_sync,undefined);
+});
+
+test('uncertain cross-DB outcome distinguishes unknown response from terminal delivery and supports explicit commit or abort',async t=>{
+  const {read,field,requests,state}=setup(t);
+  const task=Object.assign(state.data.tasks[1],fieldTask,{version:3,field_sync:{state:'uncertain_outcome'}});
+  const uncertainCommit={
+    ...row,revision:9,dispatchState:'acknowledged',canBind:false,conflict:true,position:null,
+    syncState:'uncertain_outcome',
+    gaps:['存在跨库提交结果未知的待对账请求，已隔离待核对原回执'],
+    reconciliation:{
+      state:'uncertain_outcome',canProject:false,canCommitLocalReceipt:true,canAbortUncommitted:false,
+      opsTaskId:'b',opsOwner:driver.id,opsVersion:3,opsStatus:'assigned',foundryRevision:9,blockers:[],
+      pendingAction:{idempotencyKey:'req-1',actionType:'acknowledge',actor:driver.id,channel:'rns',
+        expectedOpsVersion:3,expectedFoundryRevision:8},
+    },
+  };
+  await read(uncertainCommit);
+  assert.match(field('sync').textContent,/跨库结果未知/);
+  assert.match(field('response').textContent,/跨库结果未知/);
+  assert.match(field('delivery').textContent,/负责人终端已收/);
+  assert.equal(field('progress').textContent,'已确认 1/3 · 出发');
+  assert.ok(field('focus').disabled && field('route').disabled && field('commit-receipt').disabled);
+  field('reconcile-confirm').checked=true;field('reconcile-confirm').onchange();
+  const committing=field('commit-receipt').onclick();
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{
+    mode:'commit_local_receipt',opsVersion:3,confirmed:true,idempotencyKey:'req-1',foundryRevision:9,
+  });
+  requests.at(-1).resolve({...row,opsVersion:4,revision:9,dispatchState:'acknowledged',syncState:'synced',reconciliation:null});
+  await committing;
+  assert.equal(task.version,4);
+  assert.equal(task.status,'acknowledged');
+  assert.equal(field('response').textContent,'已接单');
+  assert.equal(field('reconcile').hidden,true);
+
+  const uncertainAbort={
+    ...row,opsVersion:4,revision:9,dispatchState:'assigned',canBind:false,conflict:false,position:null,
+    syncState:'uncertain_outcome',gaps:['存在跨库提交结果未知的待对账请求'],
+    reconciliation:{
+      state:'uncertain_outcome',canProject:false,canCommitLocalReceipt:false,canAbortUncommitted:true,
+      opsTaskId:'b',opsOwner:driver.id,opsVersion:4,opsStatus:'assigned',foundryRevision:9,blockers:[],
+      pendingAction:{idempotencyKey:'req-2',actionType:'decline_response',actor:driver.id,channel:'http',
+        expectedOpsVersion:4,expectedFoundryRevision:9},
+    },
+  };
+  task.status='assigned';
+  await read(uncertainAbort,field('refresh'));
+  assert.ok(!field('abort-uncertain').hidden && field('abort-uncertain').disabled);
+  field('reconcile-confirm').checked=true;field('reconcile-confirm').onchange();
+  const aborting=field('abort-uncertain').onclick();
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{
+    mode:'abort_uncommitted',opsVersion:4,confirmed:true,idempotencyKey:'req-2',foundryRevision:9,
+  });
+  requests.at(-1).resolve({...row,opsVersion:4,revision:9,dispatchState:'assigned',syncState:'synced',reconciliation:null});
+  await aborting;
+  assert.equal(task.version,4);
+  assert.equal(task.status,'assigned');
+  assert.match(field('status').textContent,/解除隔离/);
+});
+
+test('in-flight commit_local_receipt survives workspace version tick and expired dialog ignores stale reconcile click',async t=>{
+  const {read,ui,field,requests,state,dialog}=setup(t);
+  const task=Object.assign(state.data.tasks[1],fieldTask,{version:3,field_sync:{state:'uncertain_outcome'}});
+  const uncertainCommit={
+    ...row,revision:9,dispatchState:'acknowledged',canBind:false,conflict:true,position:null,
+    syncState:'uncertain_outcome',gaps:['存在跨库提交结果未知的待对账请求'],
+    reconciliation:{
+      state:'uncertain_outcome',canProject:false,canCommitLocalReceipt:true,canAbortUncommitted:false,
+      opsTaskId:'b',opsOwner:driver.id,opsVersion:3,opsStatus:'assigned',foundryRevision:9,blockers:[],
+      pendingAction:{idempotencyKey:'req-tick',actionType:'acknowledge',actor:driver.id,channel:'http',
+        expectedOpsVersion:3,expectedFoundryRevision:8},
+    },
+  };
+  await read(uncertainCommit);
+  field('reconcile-confirm').checked=true;field('reconcile-confirm').onchange();
+  const committing=field('commit-receipt').onclick();
+  // Simulate watchWorkspace refreshing task to v4 before POST /reconcile finishes Foundry readback.
+  task.version=4;task.status='acknowledged';
+  ui.tick();
+  assert.ok(dialog.open && !requests.at(-1).options.signal.aborted);
+  requests.at(-1).resolve({...row,opsVersion:4,revision:9,dispatchState:'acknowledged',syncState:'synced',reconciliation:null});
+  await committing;
+  assert.equal(field('response').textContent,'已接单');
+
+  // Clicking reconcile past 30s expiry without a tick must be ignored (no stale POST).
+  await read({...uncertainCommit,opsVersion:4},field('refresh'));
+  field('reconcile-confirm').checked=true;field('reconcile-confirm').onchange();
+  const beforeCount=requests.length;
+  t.mock.timers.tick(31000);
+  await field('commit-receipt').onclick();
+  assert.equal(requests.length,beforeCount);
 });

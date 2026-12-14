@@ -220,6 +220,7 @@
               <p role="status" data-transfer="status"></p>
               <div data-transfer="body" hidden>
                 <dl>
+                  <dt>跨库状态</dt><dd data-transfer="sync"></dd>
                   <dt>任务状态</dt><dd data-transfer="response"></dd>
                   <dt>终端送达</dt><dd data-transfer="delivery"></dd>
                   <dt>现场进度</dt><dd data-transfer="progress"></dd>
@@ -231,6 +232,16 @@
                   <dt>已核实端点</dt><dd data-transfer="sites"></dd>
                 </dl>
                 <p data-transfer="gaps"></p>
+                <section data-transfer="reconcile" hidden>
+                  <strong>待同步与跨库回执对账</strong>
+                  <p data-transfer="reconcile-summary"></p>
+                  <label data-transfer="reconcile-check-wrap" hidden><input type="checkbox" data-transfer="reconcile-confirm"><span data-transfer="reconcile-confirm-label"></span></label>
+                  <div class="transfer-actions">
+                    <button class="tactical-btn" type="button" data-transfer="project" hidden disabled>核实并投影至 Foundry</button>
+                    <button class="tactical-btn" type="button" data-transfer="commit-receipt" hidden disabled>核对原回执并补写本地记录</button>
+                    <button class="tactical-btn" type="button" data-transfer="abort-uncertain" hidden disabled>确认远端未提交并解除隔离</button>
+                  </div>
+                </section>
                 <div class="transfer-actions">
                   <button class="tactical-btn" type="button" data-transfer="focus">查看位置</button>
                   <button class="tactical-btn" type="button" data-transfer="route">规划任务路线</button>

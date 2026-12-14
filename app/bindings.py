@@ -97,7 +97,7 @@ def candidates(conn, event_id, row, definition):
     return result
 
 
-def project_task(conn, event_id, row, definition, identity):
+def project_task(conn, event_id, row, definition, identity, *, field_sync=None):
     binding = definition["binding"]
     data = json.loads(row["data"])
     resource_ref = {"ontology_id": row["ontology_id"], "object_type": binding["resource_type"], "id": data[binding["resource"]]}
@@ -113,6 +113,7 @@ def project_task(conn, event_id, row, definition, identity):
         "ref": ref_of(row), "title": data[binding["title"]], "description": data[binding["description"]],
         "status": status, "status_label": "无法响应" if status == "declined" else binding["status_labels"].get(status, status),
         **({"field_response": response} if response else {}),
+        **({"field_sync": field_sync} if field_sync else {}),
         **({"arrival_dispatched_at": data["arrival_dispatched_at"]} if data.get("arrival_dispatched_at") else {}),
         "owner": data[binding["owner"]], "subject_label": data[binding["subject"]],
         "pickup_at": data.get(binding["pickup_time"]) if binding.get("pickup_time") else None,

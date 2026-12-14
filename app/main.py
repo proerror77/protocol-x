@@ -24,6 +24,7 @@ from .field_media import register_field_media
 from .channel_attachments import register_channel_attachments
 from .field_nearby import register_field_nearby
 from .field_conference import register_conferences
+from .field_reconcile import execute_guarded_transfer_action, task_sync_summary
 from .field_tasks import register_field_tasks
 from .flights import ArrivalFeed, register_flights
 from .flight_dispatch import ENGINE
@@ -184,11 +185,34 @@ def create_app(db_path=None):
     if tak and tak.ptt_events:
         register_tak_ptt(app, store, transport, settings.media)
 
+    def is_guarded_transfer_response(body, bridge):
+        return bool(
+            body.target_ref.object_type == "TransferLeg"
+            and body.action_type in ("acknowledge", "decline_response")
+            and transfer_context.enabled(settings, bridge)
+        )
+
+    def guarded_task_action(event_id, body, user, bridge, envelope):
+        if not is_guarded_transfer_response(body, bridge):
+            return None
+        record, _ = execute_guarded_transfer_action(
+            store,
+            definitions,
+            bridge,
+            event_id,
+            body,
+            user,
+            now_fn=now,
+            new_id_fn=new_id,
+            channel="rns",
+            envelope=envelope,
+            enrich_conflict=True,
+        )
+        return record
+
     def forward_task(conn, event_id, body, user, bridge, *, from_rns=False):
         # Called only for a new local receipt, before committing it or the RNS envelope.
-        guarded = (body.target_ref.object_type == "TransferLeg"
-                   and body.action_type in ("acknowledge", "decline_response")
-                   and transfer_context.enabled(settings, bridge))
+        guarded = is_guarded_transfer_response(body, bridge)
         if bridge is None or (from_rns and not guarded):
             return None
         _, definition = event_and_definition(conn, event_id, definitions)
@@ -209,7 +233,8 @@ def create_app(db_path=None):
 
     rns_processor = EnvelopeProcessor(
         store, definitions, field,
-        arrival_desk=reception, tak_transport=transport, voice_archive=voice_archive, forward_task=forward_task,
+        arrival_desk=reception, tak_transport=transport, voice_archive=voice_archive,
+        forward_task=forward_task, guarded_task_action=guarded_task_action,
     )
     app.state.rns_processor = rns_processor
     register_rns_envelopes(app, identity, rns_processor)
@@ -327,7 +352,18 @@ def create_app(db_path=None):
         with store.connect() as conn:
             event, definition = event_and_definition(conn, event_id, definitions)
             rows = [r for r in task_rows(conn, event_id, definition) if can_read_task(r, definition, user)]
-            tasks = [project_task(conn, event_id, row, definition, user) for row in rows]
+            show_sync = bool(
+                user["role"] == "dispatcher" and transfer_context.enabled(settings, app.state.foundry_bridge)
+            )
+            tasks = [
+                project_task(
+                    conn, event_id, row, definition, user,
+                    field_sync=task_sync_summary(conn, event_id, row["id"])
+                    if show_sync and row["object_type"] == "TransferLeg"
+                    else None,
+                )
+                for row in rows
+            ]
             visible_refs = {dump(t["ref"]) for t in tasks}
             messages = visible_messages(conn, store.records(conn, "messages", event_id), user)
             receipts = store.records(conn, "receipts", event_id)
@@ -421,6 +457,20 @@ def create_app(db_path=None):
     @app.post("/api/events/{event_id}/actions")
     def action(event_id: str, body: ActionInput, user=Depends(identity)):
         active_bridge = app.state.foundry_bridge
+        if is_guarded_transfer_response(body, active_bridge):
+            receipt, _ = execute_guarded_transfer_action(
+                store,
+                definitions,
+                active_bridge,
+                event_id,
+                body,
+                user,
+                now_fn=now,
+                new_id_fn=new_id,
+                channel="http",
+                enrich_conflict=False,
+            )
+            return receipt
         with store.connect(write=True) as conn:
             receipt, deduplicated = execute_task_action(
                 conn,

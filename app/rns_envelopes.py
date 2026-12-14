@@ -19,6 +19,7 @@ from .bindings import can_read_task, event_and_definition, project_task, ref_of,
 from .channel_attachments import MEDIA_TYPES, POSTER_BYTES, VIDEO_MS, mp4_duration, valid_jpeg
 from .channel_feed import bump_feed
 from .field import stamp
+from .field_reconcile import install_field_reconcile_schema, record_pending_field_task
 from .field_tasks import ArrivalDispatchInput, DispatchInput
 from .models import ActionInput, ActionParameters, MessageInput, ObjectRef, StrictModel
 from .ptt_agent import field_recipients, record_incident_in_conn, write_instruction
@@ -125,6 +126,7 @@ def install_rns_envelope_schema(conn):
             PRIMARY KEY(event_id, target_envelope_id, actor, receipt_kind)
         );
     """)
+    install_field_reconcile_schema(conn)
 
 
 def canonical_envelope_signing_bytes(envelope: EnvelopeV1) -> bytes:
@@ -216,7 +218,7 @@ def _as_uuid4_str(value: str, label="编号") -> str:
 
 class EnvelopeProcessor:
     def __init__(self, store, definitions, field, *, arrival_desk=None, tak_transport=None, voice_archive=None,
-                 foundry_bridge=None, forward_task=None):
+                 foundry_bridge=None, forward_task=None, guarded_task_action=None):
         self.store = store
         self.definitions = definitions
         self.field = field
@@ -225,6 +227,7 @@ class EnvelopeProcessor:
         self.voice_archive = voice_archive
         self.foundry_bridge = foundry_bridge
         self.forward_task = forward_task
+        self.guarded_task_action = guarded_task_action
         self._app = None
         with store.connect(write=True) as conn:
             install_rns_envelope_schema(conn)
@@ -331,7 +334,28 @@ class EnvelopeProcessor:
             if self.field.enabled and "device" in originator and not self.field.event_access(conn, event_id, originator["actor"]):
                 raise HTTPException(403, "发送方未分配到此活动")
 
-            if envelope.kind == "task" and envelope.payload.get("op") == "confirm_arrival_stage":
+            guarded_action_input = None
+            if envelope.kind == "task" and envelope.payload.get("op", "action") == "action" and self.guarded_task_action is not None:
+                p = envelope.payload
+                target = p.get("target_ref") or {}
+                if (
+                    target.get("object_type") == "TransferLeg"
+                    and p.get("action_type") in ("acknowledge", "decline_response")
+                ):
+                    params_dict = dict(p.get("parameters") or {})
+                    guarded_action_input = ActionInput(
+                        action_type=p["action_type"],
+                        target_ref=ObjectRef(**target),
+                        expected_version=p["expected_version"],
+                        idempotency_key=p.get("idempotency_key") or envelope.idempotency_key,
+                        parameters=ActionParameters(**params_dict),
+                        proposal_id=p.get("proposal_id"),
+                    )
+
+            if guarded_action_input is not None:
+                # Guarded Foundry primary responses manage their own staged write transactions.
+                result = None
+            elif envelope.kind == "task" and envelope.payload.get("op") == "confirm_arrival_stage":
                 # ArrivalDesk.confirm manages its own store transaction.
                 result = None
             elif envelope.kind in ("location", "message") or (
@@ -402,6 +426,55 @@ class EnvelopeProcessor:
         if envelope.kind in ("location", "message") and committed_record is not None:
             self._mirror_to_foundry(envelope, originator, result)
             return committed_record
+
+        if guarded_action_input is not None:
+            rns_record = self.guarded_task_action(
+                event_id,
+                guarded_action_input,
+                originator,
+                self._get_foundry_bridge(),
+                envelope,
+            )
+            if rns_record is not None:
+                return rns_record
+            # Guarded mode not active (e.g. shadow/disabled): fall back to standard local txn.
+            with self.store.connect(write=True) as conn:
+                existing = conn.execute(
+                    "SELECT fingerprint, response_json FROM rns_envelopes WHERE event_id=? AND envelope_id=?",
+                    (event_id, envelope.envelope_id),
+                ).fetchone()
+                if existing is not None:
+                    if existing["fingerprint"] != envelope.fingerprint:
+                        raise HTTPException(409, "信封编号已用于不同内容")
+                    return {**json.loads(existing["response_json"]), "deduplicated": True}
+                _, definition = event_and_definition(conn, event_id, self.definitions)
+                result = self._apply_in_txn(conn, definition, envelope, originator)
+                record = {
+                    "envelope_id": envelope.envelope_id,
+                    "event_id": event_id,
+                    "kind": envelope.kind,
+                    "status": "committed",
+                    "idempotency_key": envelope.idempotency_key,
+                    "deduplicated": False,
+                    "result": result,
+                }
+                conn.execute(
+                    "INSERT INTO rns_envelopes VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        event_id,
+                        envelope.envelope_id,
+                        envelope.kind,
+                        originator["actor"],
+                        envelope.device_id,
+                        envelope.idempotency_key,
+                        envelope.fingerprint,
+                        "committed",
+                        dump(record),
+                        dump(envelope.trace.model_dump(mode="json")),
+                        stamp(),
+                    ),
+                )
+                return record
 
         if envelope.kind in ("location", "event", "message"):
             if voice_pending is not None and self.voice_archive is not None:
@@ -618,6 +691,18 @@ class EnvelopeProcessor:
                 "INSERT INTO receipts (id,event_id,idempotency_key,fingerprint,actor,data) VALUES (?,?,?,?,?,?)",
                 (receipt["id"], event_id, key, fp, user["actor"], dump(receipt)),
             )
+            if binding["task_type"] == "TransferLeg":
+                record_pending_field_task(
+                    conn,
+                    event_id,
+                    task_id,
+                    dispatch_receipt_id=receipt["id"],
+                    dispatch_idempotency_key=key,
+                    owner_actor=person["id"],
+                    title=body.title,
+                    ops_version=1,
+                    at=at,
+                )
             return {"receipt": receipt, "deduplicated_by_key": False}
 
         if op == "dispatch_arrival":

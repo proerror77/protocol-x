@@ -11,20 +11,19 @@ from .ptt_agent import notify_vehicle_change
 from .store import dump
 
 
-def execute_task_action(
+def validate_task_action(
     conn,
     event_id: str,
     definitions: dict,
     body: ActionInput,
     user: dict,
     *,
-    now_fn,
-    new_id_fn,
     enrich_conflict: bool = False,
-) -> tuple[dict, bool]:
-    """Execute or idempotently replay a task ActionInput inside an active write transaction.
+    allow_reconcile_key: str | None = None,
+) -> tuple[dict | None, bool, dict | None]:
+    """Validate a task ActionInput and detect idempotent replays without mutating state.
 
-    Returns `(receipt, deduplicated)`.
+    Returns `(existing_receipt, deduplicated, validated_context)`.
     """
     if body.action_type in {"replace_resource", "reschedule_pickup"} and user["role"] != "dispatcher":
         raise HTTPException(403, "只有调度员可更改接机安排")
@@ -42,7 +41,7 @@ def execute_task_action(
         legacy = hashlib.sha256(dump({"request": action_request, "identity": user}).encode()).hexdigest()
         if existing["fingerprint"] not in (fingerprint, legacy):
             raise HTTPException(409, "幂等键已用于不同身份或不同请求")
-        return json.loads(existing["data"]), True
+        return json.loads(existing["data"]), True, None
 
     ref = body.target_ref.model_dump()
     row = resolve(conn, event_id, ref)
@@ -65,6 +64,19 @@ def execute_task_action(
 
     if row["version"] != body.expected_version:
         conflict_detail("对象版本已变化，请刷新任务后重新确认")
+    if ref["object_type"] == "TransferLeg":
+        active_journal = conn.execute("""
+            SELECT idempotency_key, request_fingerprint FROM field_action_journal
+            WHERE event_id=? AND task_id=? AND status IN ('in_flight','uncertain','remote_committed_local_failed')
+            LIMIT 1
+        """, (event_id, ref["id"])).fetchone()
+        if active_journal is not None and active_journal["idempotency_key"] != allow_reconcile_key:
+            if (
+                active_journal["idempotency_key"] == body.idempotency_key
+                and active_journal["request_fingerprint"] != fingerprint
+            ):
+                raise HTTPException(409, "幂等键已用于不同身份或不同请求")
+            conflict_detail("该任务存在跨库提交结果未知的待对账请求，请先在任务联动核对原回执后再操作")
     if body.action_type not in {a["id"] for a in allowed_actions(row, definition, user)}:
         conflict_detail("当前状态不允许此行动")
 
@@ -89,21 +101,66 @@ def execute_task_action(
             check_confirmation(conn, event_id, row, definition, proposal, user)
 
     data = json.loads(row["data"])
-    binding = definition["binding"]
-    progress_result = {}
     if body.action_type != "confirm_progress" and body.parameters.progress_index is not None:
         raise HTTPException(422, "该行动不接受现场节点参数")
     if body.action_type != "reschedule_pickup" and body.parameters.pickup_at is not None:
         raise HTTPException(422, "该行动不接受接机时间")
+    if body.action_type == "acknowledge" and body.parameters.replacement_ref is not None:
+        raise HTTPException(422, "接单行动不接受资源替换参数")
+    if body.action_type == "decline_response" and body.parameters.replacement_ref is not None:
+        raise HTTPException(422, "不能在拒绝时更改资源")
+    return None, False, {
+        "definition": definition,
+        "fingerprint": fingerprint,
+        "ref": ref,
+        "row": row,
+        "data": data,
+        "proposal": proposal,
+        "conflict_detail": conflict_detail,
+    }
+
+
+def execute_task_action(
+    conn,
+    event_id: str,
+    definitions: dict,
+    body: ActionInput,
+    user: dict,
+    *,
+    now_fn,
+    new_id_fn,
+    enrich_conflict: bool = False,
+    allow_reconcile_key: str | None = None,
+) -> tuple[dict, bool]:
+    """Execute or idempotently replay a task ActionInput inside an active write transaction.
+
+    Returns `(receipt, deduplicated)`.
+    """
+    existing, dedup, ctx = validate_task_action(
+        conn,
+        event_id,
+        definitions,
+        body,
+        user,
+        enrich_conflict=enrich_conflict,
+        allow_reconcile_key=allow_reconcile_key,
+    )
+    if dedup:
+        return existing, True
+    definition = ctx["definition"]
+    fingerprint = ctx["fingerprint"]
+    ref = ctx["ref"]
+    row = ctx["row"]
+    data = ctx["data"]
+    proposal = ctx["proposal"]
+    conflict_detail = ctx["conflict_detail"]
+    binding = definition["binding"]
+    progress_result = {}
     if body.action_type == "acknowledge":
-        if body.parameters.replacement_ref is not None:
-            raise HTTPException(422, "接单行动不接受资源替换参数")
         data[binding["status"]] = binding["acknowledged_status"]
         domain_action = binding["domain_acknowledge_action"]
         note = "仅已确认接单；不代表登车、交接、入住或活动完成。"
     elif body.action_type == "decline_response":
-        if body.parameters.replacement_ref is not None:
-            raise HTTPException(422, "不能在拒绝时更改资源")
         data[binding["status"]] = "declined"
         domain_action = "DeclineResponse"
         note = "工作人员已标记无法响应。"

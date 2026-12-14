@@ -87,7 +87,7 @@ def _position(fix):
 
 def enrich(context, store, field, row):
     row.update(qualifiedUntil=None, vehicleBusy=None)
-    if row["conflict"] or row["nonPassenger"]:
+    if row["conflict"] or row["nonPassenger"] or row.get("syncState") in ("pending_projection", "uncertain_outcome"):
         return row
     if row["position"]:
         row["position"]["source"] = "foundry"
@@ -144,8 +144,13 @@ def recommend(context, store, field, row, request, user):
     traffic, guidance = None, []
     def hold(reason):
         return dict(state="hold", gaps=[reason, *guidance], options=[], traffic=traffic)
-    if row["conflict"] or row["nonPassenger"] or row["dispatchState"] not in ACTIVE:
-        return hold("任务存在冲突、非载客或不在执行窗口")
+    if (
+        row["conflict"]
+        or row["nonPassenger"]
+        or row["dispatchState"] not in ACTIVE
+        or row.get("syncState") in ("pending_projection", "uncertain_outcome")
+    ):
+        return hold("任务存在冲突、待对账、非载客或不在执行窗口")
     a,b = row["origin"], row["destination"]
     if not a or not b or (a["latitude"],a["longitude"]) == (b["latitude"],b["longitude"]):
         return hold("请先核实任务起终点")

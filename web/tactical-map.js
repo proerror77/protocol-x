@@ -174,7 +174,7 @@ function escapeHtml(text) {
     .replaceAll('"', '&quot;');
 }
 
-export function createTacticalMap({ api, context, showSuccess, showError, selectTask }) {
+export function createTacticalMap({ api, context, showSuccess, showError, selectTask, refreshWorkspace }) {
   const root = document.querySelector('#tactical-workspace');
   if (!root) return { refresh: () => {}, setVisible: () => {} };
 
@@ -304,7 +304,7 @@ export function createTacticalMap({ api, context, showSuccess, showError, select
       terrain?.fit(line);
     },
   });
-  const transfers=transferContext({root,api,context,planner,selectTask,
+  const transfers=transferContext({root,api,context,planner,selectTask,refreshWorkspace,
     prepare() {
       setMode('fused');
       if(dropMode)dropPointBtn.click();

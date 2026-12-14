@@ -135,10 +135,15 @@ body.cockpit-mode .tactical-toolbar-right #map-transfer:not([hidden]) {display:i
 #transfer-context dd {margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #transfer-context [data-transfer=status] {color:var(--aqua)}
 #transfer-context [data-transfer=status].conflict,#transfer-context [data-transfer=gaps] {color:#ffd18c}
-#transfer-context [data-transfer=confirmation] {border-top:1px solid var(--rule);margin-top:14px;padding-top:14px}
-#transfer-context [data-transfer=confirm] {vertical-align:middle}
+#transfer-context [data-transfer=confirmation],
+#transfer-context [data-transfer=reconcile] {border-top:1px solid var(--rule);margin-top:14px;padding-top:14px}
+#transfer-context [data-transfer=reconcile-summary] {margin:6px 0;color:#ffda9e;overflow-wrap:anywhere}
+#transfer-context [data-transfer=reconcile] .transfer-actions {margin-top:10px}
+#transfer-context [data-transfer=confirm],
+#transfer-context [data-transfer=reconcile-confirm] {vertical-align:middle;margin-right:6px}
 #transfer-context [data-transfer=bind] {margin-top:12px}
 #transfer-context [data-transfer=pick], #transfer-context [data-transfer=bind]:enabled,
+#transfer-context [data-transfer=project]:enabled, #transfer-context [data-transfer=commit-receipt]:enabled,
 #route-panel [data-transfer=preview] {color:#083435;background:var(--aqua)}
 .transfer-route {margin-bottom:8px;font-size:13px;color:var(--paper);overflow-wrap:anywhere}
 .transfer-route span {flex:1 1 150px}

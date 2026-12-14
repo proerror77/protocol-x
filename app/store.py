@@ -38,6 +38,37 @@ class Store:
                 recipient_uid TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL, received_at TEXT,
                 PRIMARY KEY(event_id, kind, operation_id)
             );
+            CREATE TABLE IF NOT EXISTS field_task_sync (
+                event_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                dispatch_receipt_id TEXT NOT NULL, dispatch_idempotency_key TEXT NOT NULL,
+                owner_actor TEXT NOT NULL, title TEXT NOT NULL, ops_version INTEGER NOT NULL,
+                sync_state TEXT NOT NULL CHECK(sync_state IN ('pending_projection','projected','blocked')),
+                foundry_revision INTEGER, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                PRIMARY KEY(event_id, task_id)
+            );
+            CREATE TABLE IF NOT EXISTS field_action_journal (
+                event_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, task_id TEXT NOT NULL,
+                ontology_id TEXT NOT NULL, object_type TEXT NOT NULL, action_type TEXT NOT NULL,
+                actor TEXT NOT NULL, actor_role TEXT NOT NULL, actor_name TEXT,
+                actor_has_device INTEGER NOT NULL DEFAULT 0,
+                channel TEXT NOT NULL CHECK(channel IN ('http','rns')),
+                envelope_id TEXT, envelope_device_id TEXT, envelope_idempotency_key TEXT,
+                envelope_fingerprint TEXT, envelope_trace_json TEXT,
+                request_fingerprint TEXT NOT NULL, request_json TEXT NOT NULL,
+                expected_ops_version INTEGER NOT NULL, expected_driver TEXT NOT NULL,
+                expected_vehicle TEXT, non_passenger INTEGER NOT NULL DEFAULT 0,
+                expected_foundry_revision INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN (
+                    'in_flight','uncertain','remote_committed_local_failed','reconciled','aborted'
+                )),
+                receipt_id TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                PRIMARY KEY(event_id, idempotency_key)
+            );
+            CREATE INDEX IF NOT EXISTS field_action_journal_task
+                ON field_action_journal(event_id, task_id, status);
+            CREATE UNIQUE INDEX IF NOT EXISTS field_action_journal_active_task
+                ON field_action_journal(event_id, task_id)
+                WHERE status IN ('in_flight','uncertain','remote_committed_local_failed');
             """)
             install_ops_feed(conn)
             for definition in definitions.values():
