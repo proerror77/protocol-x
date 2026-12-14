@@ -5,7 +5,7 @@ export function routePlanner({ panel, api, context, change, fit, eta }) {
   const choices = panel.querySelector('select');
   const other = panel.querySelector('small');
   let origin, destination, task, active, tracking, result, expires, picking;
-  let selected = 0, via, previous;
+  let selected = 0, via, previous, link;
   const lineOf = route => route?.coordinates.map(([lon,lat])=>[lat,lon]);
   function resetVia() {
     previous=via=null;
@@ -25,6 +25,7 @@ export function routePlanner({ panel, api, context, change, fit, eta }) {
     other.textContent = '';
   }
   function reset() {
+    link=null;
     resetVia();
     clearResult('');
     origin = destination = tracking = picking = task = null;
@@ -32,7 +33,8 @@ export function routePlanner({ panel, api, context, change, fit, eta }) {
     panel.hidden = true;
     change();
   }
-  function start(point) {
+  function start(point, source=null) {
+    link=source;
     resetVia();
     clearResult(point ? '点击地图选择终点' : '依次点击地图选择起点和终点');
     origin = point;
@@ -164,6 +166,7 @@ export function routePlanner({ panel, api, context, change, fit, eta }) {
     if(!result)return;
     previous??=result.routes[selected];
     picking='via';
+    if(link) link={...link,kind:'edited'};
     eta?.setRoute(null);
     button('undo').hidden=false;
     summary.textContent='点击地图设置途经点，原路线将保留为虚线';
@@ -172,16 +175,30 @@ export function routePlanner({ panel, api, context, change, fit, eta }) {
   button('reverse').onclick=()=>{
     if(!origin||!destination)return;
     tracking=null;
+    if(link)link={...link,kind:'edited'};
     [origin,destination]=[destination,origin];
     resetVia();
     plan(true);
   };
-  button('pick').onclick = () => start(null);
+  button('pick').onclick = () => start(null,link?.kind==='pick'?link:null);
   button('retry').onclick = () => plan(true);
   button('close').onclick = reset;
   choices.onchange = () => { selected = choices.selectedIndex; display(); };
   return {
     reset, pick, observe, start: () => start(null),
+    get transfer() {return link;},
+    pickForTransfer(binding) {start(null,binding);},
+    useTransfer(binding,a,b) {
+      start([a.latitude,a.longitude],binding);
+      destination=[b.latitude,b.longitude];
+      return plan(true);
+    },
+    bindingPoints(binding) {
+      if(!binding || link!==binding || link.kind!=='pick' || !result || Date.now()>=expires ||
+         tracking || via || picking || active || panel.hidden || !origin || !destination ||
+         origin.every((x,i)=>x===destination[i]))return null;
+      return points();
+    },
     alternatives() {
       if (!result || Date.now() >= expires) return [];
       return result.routes.filter((_, i) => i !== selected)

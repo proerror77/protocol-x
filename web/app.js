@@ -65,7 +65,7 @@ const receptionDesk = createArrivalDesk({
 });
 
 const tacticalMap = createTacticalMap({
-  api, context: () => state, showSuccess, showError,
+  api, context: () => state, showSuccess, showError, selectTask,
 });
 const videoWall = createVideoWall({
   api, context: () => state, showSuccess, showError,
@@ -231,7 +231,7 @@ function renderTaskCard(task, arrival) {
   card.dataset.ref = refKey(task.ref);
   card.tabIndex = 0;
   card.setAttribute('aria-label', `选择任务：${task.title}`);
-  const locations = taskLocations(task, state.eventId);
+  const locations = state.bootstrap?.mode==='pilot' ? [] : taskLocations(task, state.eventId);
   const select = () => selectTask(task, state.view === 'overview' ? locations[0]?.uid : null);
   card.addEventListener('click', select);
   card.addEventListener('keydown', (event) => {
