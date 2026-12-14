@@ -85,3 +85,14 @@ body.tactical-fullscreen .tactical-stage {height:auto;min-height:0;flex:1}
   .tactical-workspace .tactical-toolbar-left {flex-basis:100%}
   .tactical-workspace .tactical-toolbar .tactical-btn {flex:1;white-space:nowrap}
 }
+.traffic-eta:not([hidden]) {
+  display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;
+  border-top:1px solid #436076;font-size:12px;line-height:1.55;color:#c0d5df;
+}
+.traffic-eta .tactical-btn {flex:none;border-color:#ce8d51;color:#ffcb88}
+.traffic-eta strong:not(:empty) {display:inline-block;margin-right:10px;font-size:14px;color:#ffcd95}
+.traffic-eta.review span {color:#ffce91}
+@container (max-width:520px) {
+  .traffic-eta:not([hidden]) {align-items:flex-start;gap:7px}
+  .traffic-eta strong:not(:empty) {font-size:13px;display:block}
+}

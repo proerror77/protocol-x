@@ -566,6 +566,14 @@ class FoundryBridge:
             status, body = self._http_caller(url, payload, retry_headers, self.settings.timeout_s)
         return status, body
 
+    def evaluate_traffic_eta(self, evidence: dict[str, Any]) -> dict[str, Any]:
+        status, result = self._post_gateway("/ontology/functions", {
+            "ontology": self.settings.ontology_id, "function": "EvaluateTrafficEta", "input": evidence,
+        })
+        if status != 200 or not isinstance(result, dict):
+            raise ValueError("Foundry traffic evaluation unavailable")
+        return result
+
     def apply_action(
         self,
         action_name: str,

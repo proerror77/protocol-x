@@ -1,5 +1,5 @@
 // Event-scoped route state shared by both renderers. All internal positions are [lat, lon].
-export function routePlanner({ panel, api, context, change, fit }) {
+export function routePlanner({ panel, api, context, change, fit, eta }) {
   const button = name => panel.querySelector('[data-route=' + name + ']');
   const summary = panel.querySelector('output');
   const choices = panel.querySelector('select');
@@ -15,6 +15,7 @@ export function routePlanner({ panel, api, context, change, fit }) {
   }
 
   function clearResult(message) {
+    eta?.setRoute(null);
     active?.abort();
     active = result = null;
     button('impact').hidden = true;
@@ -43,11 +44,15 @@ export function routePlanner({ panel, api, context, change, fit }) {
     change();
   }
   function pointObject([latitude, longitude]) { return { latitude, longitude }; }
+  function points() {
+    return {origin:pointObject(origin), destination:pointObject(destination), ...(via?{via:pointObject(via)}:{})};
+  }
   function display() {
+    eta?.setRoute(points());
     const route = result.routes[selected];
     button('impact').hidden = !(context().bootstrap?.route_impacts && route.digest);
     button('impact').disabled = false;
-    summary.textContent = `${(route.meters/1000).toFixed(1)} 公里 · 约 ${Math.ceil(route.seconds/60)} 分钟`;
+    summary.textContent = `蓝线 OSRM · ${(route.meters/1000).toFixed(1)} 公里 · 约 ${Math.ceil(route.seconds/60)} 分钟`;
     other.textContent = (tracking ? '跟随任务 · ' : '') + new Date(result.planned_at).toLocaleTimeString('zh-CN') +
       ' · OSRM / © OpenStreetMap contributors · 未计实时拥堵';
     button('via').disabled=button('reverse').disabled=false;
@@ -73,8 +78,7 @@ export function routePlanner({ panel, api, context, change, fit }) {
     try {
       const data = await api('/api/events/' + encodeURIComponent(context().eventId) + '/routes', {
         method: 'POST', signal: AbortSignal.any([request.signal, AbortSignal.timeout(6000)]),
-        body: JSON.stringify({ origin: pointObject(origin), destination: pointObject(destination),
-          ...(via?{via:pointObject(via)}:{}), directions:Boolean(via||!context().bootstrap?.route_impacts) }),
+        body: JSON.stringify({ ...points(), directions:Boolean(via||!context().bootstrap?.route_impacts) }),
       });
       if (request.signal.aborted) return;
       active = null;
@@ -160,6 +164,7 @@ export function routePlanner({ panel, api, context, change, fit }) {
     if(!result)return;
     previous??=result.routes[selected];
     picking='via';
+    eta?.setRoute(null);
     button('undo').hidden=false;
     summary.textContent='点击地图设置途经点，原路线将保留为虚线';
   };
