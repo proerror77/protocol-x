@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import UUID4
 
 from .actions import execute_task_action
+from .storm import register_storm, storm_monitor
 from .arrival_desk import ArrivalDesk, register_arrival_desk
 from .bindings import (can_read_task, event_and_definition, load_definitions, ref_of, require_task, resolve, task_rows)
 from .models import ActionInput, MessageInput, ProposalInput
@@ -26,7 +27,7 @@ from .field_conference import register_conferences
 from .field_tasks import register_field_tasks
 from .flights import ArrivalFeed, register_flights
 from .flight_dispatch import ENGINE
-from .foundry_bridge import FoundryBridge, FoundryBridgeSettings, register_foundry_bridge
+from .foundry_bridge import FoundryBridge, FoundryBridgeSettings, TransferAssignment, register_foundry_bridge
 from .pickup_scenario import register_pickup_scenario
 from .pickup_watch import PickupWatch, register_pickup_watch
 from .pilot import PilotSettings, pilot_lifespan, register_ptt
@@ -38,6 +39,11 @@ from .store import Store, dump
 from .database import is_postgres
 from .channel_feed import ChannelWakeups
 from .agent_console import register_agent_console
+from .opensky import OpenSky
+from .route_planner import RouteInput, plan_route
+from . import traffic_eta, traffic_review, transfer_context, field_sources
+from .travel_actions import HongKongPoint
+from toc_web.weather import Weather
 from .tak import TakSettings, register_tak, tak_projection
 from .tak_ptt import register_tak_ptt
 from .voice_archive import VoiceArchive, register_voice_archive
@@ -45,6 +51,11 @@ from .voice_model_assets import register_voice_model_assets
 from .workspace_changes import WorkspaceChanges
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class DeskRouteInput(RouteInput):
+    via: HongKongPoint | None = None
+    directions: bool = False
 
 
 def now():
@@ -125,6 +136,10 @@ def create_app(db_path=None):
     arrivals = ArrivalFeed()
     pickup = PickupWatch(store, arrivals, definitions)
     foundry_settings = FoundryBridgeSettings.from_env()
+    if foundry_settings and foundry_settings.delivery_event_id and (
+        not settings.tokens or foundry_settings.delivery_event_id not in activities
+    ):
+        raise ValueError("Foundry delivery requires an authenticated, configured pilot event")
     foundry_bridge = FoundryBridge(foundry_settings) if foundry_settings else None
     reception = ArrivalDesk(store, definitions, pickup, field, foundry_bridge=foundry_bridge)
     from .bindings import candidates, project_task
@@ -135,7 +150,7 @@ def create_app(db_path=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        async with pilot_lifespan(settings)(app), pickup.running(bool(settings.tokens)), changes.running(), channel_wakeups.running(), rns_gateway_lifespan(rns_gateway):
+        async with pilot_lifespan(settings)(app), pickup.running(bool(settings.tokens)), changes.running(), channel_wakeups.running(), rns_gateway_lifespan(rns_gateway), storm_monitor(app):
             yield
 
     app = FastAPI(title="Operations Runtime", version="0.5.0", lifespan=lifespan)
@@ -165,11 +180,36 @@ def create_app(db_path=None):
     if voice_archive:
         register_voice_archive(app, voice_archive, settings.media.event_id, identity)
     transport = register_tak(app, identity, store, tak)
+    field_sources.register(app, settings, store, definitions, identity, field, transport)
     if tak and tak.ptt_events:
         register_tak_ptt(app, store, transport, settings.media)
+
+    def forward_task(conn, event_id, body, user, bridge, *, from_rns=False):
+        # Called only for a new local receipt, before committing it or the RNS envelope.
+        guarded = (body.target_ref.object_type == "TransferLeg"
+                   and body.action_type in ("acknowledge", "decline_response")
+                   and transfer_context.enabled(settings, bridge))
+        if bridge is None or (from_rns and not guarded):
+            return None
+        _, definition = event_and_definition(conn, event_id, definitions)
+        row = resolve(conn, event_id, body.target_ref.model_dump())
+        data = json.loads(row["data"])
+        binding = definition["binding"]
+        pickup_at = data.get(binding.get("pickup_time"))
+        if bridge.settings.mode == "primary":
+            assignment = None
+            if guarded:
+                # Neither response changes the assignment checked in this transaction.
+                assignment = TransferAssignment(
+                    driver=data[binding["owner"]], vehicle=data[binding["resource"]],
+                    non_passenger=bool(data.get("field_response")) and data[binding["required_capacity"]] == 0,
+                )
+            bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at, assignment=assignment)
+        return pickup_at  # HTTP shadow forwarding runs only after the local commit.
+
     rns_processor = EnvelopeProcessor(
         store, definitions, field,
-        arrival_desk=reception, tak_transport=transport, voice_archive=voice_archive,
+        arrival_desk=reception, tak_transport=transport, voice_archive=voice_archive, forward_task=forward_task,
     )
     app.state.rns_processor = rns_processor
     register_rns_envelopes(app, identity, rns_processor)
@@ -186,6 +226,7 @@ def create_app(db_path=None):
         rns_gateway=rns_gateway,
     )
     register_agent_console(app, identity, store, definitions, settings, foundry_bridge=foundry_bridge)
+    register_storm(app, store, identity, bool(settings.tokens))
     changes = WorkspaceChanges(store, field.enabled)
     changes.register(app, identity, activities)
     mode = "pilot" if settings.tokens else "local_demo"
@@ -203,7 +244,9 @@ def create_app(db_path=None):
                       if "device" not in user or field.event_access(conn, row["id"], user["actor"])]
             passkey_session = conn.execute("""SELECT expires_at FROM field_devices WHERE token_hash=?
                                            AND auth_method='passkey'""", (user["device"],)).fetchone() if "device" in user else None
-        return {"mode": mode, "events": events, "roles": ["dispatcher", "staff"],
+        return {"route_impacts": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
+                "storm_drill": getattr(app.state, "storm_enabled", False) and user["role"] == "dispatcher",
+                "mode": mode, "events": events, "roles": ["dispatcher", "staff"],
                 "identity": {k: v for k, v in user.items() if k != "device"}, "field_binding_enabled": field.enabled,
                 "email_enrollment": field.email_enrollment,
                 "passkey_session_expires_at": passkey_session["expires_at"] if passkey_session else None,
@@ -211,6 +254,72 @@ def create_app(db_path=None):
                 "private_calls_enabled": bool(settings.media and field.enabled),
                 "video_enabled": settings.video_enabled, "voice_archive_enabled": voice_archive is not None,
                 "integrations": integrations(settings, tak, voice_archive)}
+
+    traffic_review.register(app, settings, store, definitions, identity)
+    transfer_context.register(app, settings, store, definitions, identity)
+    weather = Weather()
+    atlas = ROOT / "data" / "atlas"
+    has_atlas = (atlas / "manifest.json").is_file()
+    if has_atlas:
+        app.mount("/terrain/atlas", StaticFiles(directory=atlas), name="street-atlas")
+
+    @app.get("/api/events/{event_id}/map-config")
+    def map_config(event_id: str, response: Response, user=Depends(identity)):
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        response.headers["Cache-Control"] = "private, no-store"
+        # Only a browser key restricted to this website. Never reuse a server credential.
+        return {"googleBrowserKey": os.getenv("OPS_GOOGLE_MAPS_BROWSER_KEY") or None,
+                "atlas": has_atlas,
+                "fieldSources": user["role"] == "dispatcher" and field_sources.enabled(settings, app.state.foundry_bridge),
+                "transferContext": user["role"] == "dispatcher" and transfer_context.enabled(settings, app.state.foundry_bridge),
+                "canBindSites": user["role"] == "dispatcher" and transfer_context.binding_enabled(settings, app.state.foundry_bridge),
+                "trafficReviews": user["role"] == "dispatcher" and traffic_review.enabled(settings, app.state.foundry_bridge),
+                "trafficRouting": user["role"] == "dispatcher" and traffic_eta.enabled(settings, app.state.foundry_bridge),
+                "canPlan": user["role"] == "dispatcher" and bool(os.getenv("OPS_HK_OSRM_PORT"))}
+
+    @app.get("/api/events/{event_id}/weather")
+    def map_weather(event_id: str, response: Response, user=Depends(identity)):
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        response.headers["Cache-Control"] = "private, no-store"
+        return weather.read()
+
+    @app.post("/api/events/{event_id}/traffic-eta")
+    def traffic_estimate(event_id: str, body: traffic_eta.TrafficInput, response: Response, user=Depends(identity)):
+        if not settings.tokens or user["role"] != "dispatcher":
+            raise HTTPException(403, "仅已登录的调度员可以查询动态 ETA")
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        response.headers["Cache-Control"] = "private, no-store"
+        bridge = app.state.foundry_bridge
+        eta = traffic_eta.query(event_id, body, settings, bridge)
+        if field_sources.enabled(settings, bridge) and not body.via:
+            eta = traffic_eta.remember(eta, event_id, user, body)
+        return traffic_review.attach(eta, bridge, event_id) if traffic_review.enabled(settings, bridge) else eta
+
+    @app.post("/api/events/{event_id}/routes")
+    def driving_routes(event_id: str, body: DeskRouteInput, response: Response, user=Depends(identity)):
+        if user["role"] != "dispatcher":
+            raise HTTPException(403, "仅调度员可以规划接驳路线")
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        response.headers["Cache-Control"] = "private, no-store"
+        plan = plan_route(body, via=body.via, streets=body.directions)
+        # The storm review can only reproduce a direct route without street metadata.
+        if not body.via and not body.directions and getattr(app.state, "storm_enabled", False):
+            for option in plan["routes"]:
+                option["digest"] = hashlib.sha256(dump(option).encode()).hexdigest()
+        return plan
+
+    opensky = OpenSky()
+
+    @app.get("/api/events/{event_id}/opensky")
+    def flight_positions(event_id: str, response: Response, user=Depends(identity)):
+        response.headers["Cache-Control"] = "private, no-store"
+        with store.connect() as conn:
+            event_and_definition(conn, event_id, definitions)
+        return opensky.read(event_id)
 
     @app.get("/api/events/{event_id}/workspace")
     def workspace(event_id: str, response: Response, user=Depends(identity)):
@@ -312,8 +421,6 @@ def create_app(db_path=None):
     @app.post("/api/events/{event_id}/actions")
     def action(event_id: str, body: ActionInput, user=Depends(identity)):
         active_bridge = app.state.foundry_bridge
-        if active_bridge is not None and active_bridge.settings.mode == "primary":
-            active_bridge.forward_task_action(event_id, body, user)
         with store.connect(write=True) as conn:
             receipt, deduplicated = execute_task_action(
                 conn,
@@ -325,9 +432,24 @@ def create_app(db_path=None):
                 new_id_fn=new_id,
                 enrich_conflict=False,
             )
+            # Local checks and replay detection must precede any remote mutation.
+            # A primary rejection rolls back the uncommitted local projection.
+            if active_bridge is not None and not deduplicated:
+                pickup_at = forward_task(conn, event_id, body, user, active_bridge)
         if active_bridge is not None and active_bridge.settings.mode == "shadow" and not deduplicated:
-            active_bridge.forward_task_action(event_id, body, user)
+            active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
         return receipt
+
+    terrain = ROOT / "data" / "hk-terrain"
+    cesium = ROOT / "data" / "cesium-1.130.0"
+    if terrain.is_dir():
+        app.mount("/terrain/hk", StaticFiles(directory=terrain), name="terrain-hk")
+    if (cesium / "Cesium.js").is_file():
+        app.mount("/terrain/cesium", StaticFiles(directory=cesium), name="terrain-cesium")
+
+    @app.get("/terrain/config")
+    def terrain_config():
+        return {"atlas": has_atlas, "hk": (terrain / "index.json").is_file(), "localEngine": (cesium / "Cesium.js").is_file()}
 
     web = ROOT / "web"
     if web.is_dir():

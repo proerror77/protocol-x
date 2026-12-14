@@ -134,6 +134,66 @@ class RnsEnvelopesSyncTests(unittest.TestCase):
         })
         self.assertEqual(conflict.status_code, 409)
 
+    def test_primary_transfer_response_checks_assignment_before_committing_relay(self):
+        event = "golf-demo"
+        actor, hdr, channel, priv, _, device, cert = self._bind_staff_with_keys(event, "现场核实")
+        with patch.dict(os.environ, {
+            "OPS_FOUNDRY_MODE": "primary", "OPS_FOUNDRY_GATEWAY_URL": "http://127.0.0.1:1",
+            "OPS_FOUNDRY_TOKEN": "local", "OPS_TRANSFER_CONTEXT_ENABLED": "1",
+        }):
+            client = TestClient(create_app(self.db))
+            self.addCleanup(client.close)
+            for action, native in (("acknowledge", "AcceptTransfer"), ("decline_response", "DeclineTransfer")):
+                with self.subTest(action=action):
+                    dispatch = client.post(f"/api/field/events/{event}/dispatch", headers=DISPATCH, json={
+                        "person_id": actor, "request_id": str(uuid4()), "title": "演练", "location": "演练区",
+                    })
+                    ref = dispatch.json()["target_ref"]
+                    key = str(uuid4())
+                    body = {"action_type": action, "target_ref": ref, "expected_version": 1}
+                    payload = {"op": "action", **body}
+                    env = {
+                        "schema": "protocol-x.rns.envelope/v1", "envelope_id": str(uuid4()), "kind": "task",
+                        "event_id": event, "channel_id": channel, "actor": actor, "device_id": device,
+                        "created_at": datetime.now(timezone.utc).isoformat(), "idempotency_key": key,
+                        "fingerprint": _fp(event, "task", actor, key, payload), "payload": payload,
+                    }
+                    env["auth"] = {"key_id": device, "certificate": cert, "signature_alg": "ecdsa_p256",
+                                   "signature": _sign_ecdsa(priv, env)}
+                    target = {"type": "TransferLeg", "id": ref["id"]}
+                    row = {"ref": target, "revision": 17, "properties": {
+                        "id": ref["id"], "eventId": event, "driverId": actor, "dispatchState": "assigned",
+                    }}
+                    mismatch = {**row, "properties": {**row["properties"], "driverId": "other"}}
+                    gateway = client.app.state.foundry_bridge
+                    url = "/api/rns/v1/envelopes"
+                    with patch.object(gateway, "_post_gateway", side_effect=[
+                        OSError("offline"), (200, {"items": [mismatch]}),
+                        (200, {"items": [row]}), (409, {}),
+                        (200, {"items": [row]}), (200, {}),
+                    ]) as post:
+                        for _ in range(3):
+                            rejected = client.post(url, headers=DISPATCH, json=env)
+                            self.assertEqual(rejected.status_code, 409, rejected.text)
+                            with client.app.state.store.connect() as conn:
+                                task = conn.execute("SELECT version FROM objects WHERE id=?", (ref["id"],)).fetchone()
+                                self.assertEqual(task["version"], 1)
+                                self.assertIsNone(conn.execute("SELECT 1 FROM receipts WHERE idempotency_key=?", (key,)).fetchone())
+                                self.assertIsNone(conn.execute("SELECT 1 FROM rns_envelopes WHERE envelope_id=?", (env["envelope_id"],)).fetchone())
+                        success = client.post(url, headers=DISPATCH, json=env)
+                        self.assertEqual(success.status_code, 200, success.text)
+                        receipt = success.json()["result"]["receipt"]
+                        self.assertEqual(receipt["result"]["object_version"], 2)
+                        self.assertTrue(client.post(url, headers=DISPATCH, json=env).json()["deduplicated"])
+                        replay = client.post(f"/api/events/{event}/actions", headers=hdr, json=dict(body, idempotency_key=key))
+                        self.assertEqual(replay.json(), receipt)
+                        self.assertEqual(post.call_count, 6)
+                        call = post.call_args
+                        self.assertEqual(call.args[0], "/ontology/actions")
+                        self.assertEqual(call.args[1], {"ontology": "TocOperations", "action": native,
+                            "input": {"transfer": target, "expectedRevision": 17}, "requestId": key})
+                        self.assertEqual(call.kwargs["extra_headers"]["X-TOC-Actor"], actor)
+
     def test_cross_transport_dedup_gateway_relay_and_causal_batch_reconciliation(self):
         actor, hdr, ch, p256_priv, ed_priv, dest_hash, cert = self._bind_staff_with_keys("golf-demo", "现场甲")
         _, outsider_hdr, _, _, _, _, _ = self._bind_staff_with_keys("golf-demo", "现场乙")

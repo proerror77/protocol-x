@@ -1,0 +1,45 @@
+#command{position:absolute;inset:0 auto 0 0;width:268px;padding:15px;z-index:5;background:#0b1e2d;border-right:1px solid var(--edge);display:flex;flex-direction:column;gap:9px;overflow:auto}
+#command>*{flex-shrink:0}
+#command small,#command a,#command p,#command span{font-size:12px}
+#command a{color:var(--sea)}
+#command #collapse{padding:0 8px;font-size:18px}
+#command #handoffState{font-size:15px;color:var(--sea)}
+#command #handoffState.attention,#feedback{color:var(--gold)}
+#roster{display:grid;gap:4px}
+.person{display:flex;align-items:center;gap:8px;padding:10px}
+.person span{color:var(--mute);margin-left:auto}
+.person i{font:12px monospace;border-radius:10px;background:var(--gold);color:#102332;padding:2px 5px}
+#handoffNote{color:var(--mute)}
+#handoff button,#talk{width:100%;background:var(--sea);color:#06252c;font-weight:600}
+#command #thread{flex:1 0 100px;overflow:auto;border-block:1px solid var(--edge);padding:9px 0;overflow-wrap:anywhere}
+#thread div{margin-bottom:10px}
+#thread p{white-space:pre-wrap;font-size:14px}
+#thread .mine{text-align:right;color:var(--sea)}
+#chat{display:flex;gap:5px}
+#compose{min-width:0;flex:1;color:var(--ink);background:#061521;border:1px solid var(--edge);border-radius:6px;padding:8px;font:inherit}
+#listen{white-space:nowrap}
+#talk{touch-action:none;user-select:none}
+#talk:disabled{color:var(--mute);background:#294556}
+#talk:active{background:var(--gold)}
+.operator{grid-template-rows:56px minmax(0,1fr)}
+.operator :is(footer,.status,#sync,#collapse),.operator main>:not(#command){display:none}
+.operator #command{position:relative;width:min(100%,560px);height:100%;margin:auto}
+@media(min-width:1150px){
+ body:not(.operator,.reviewing) main:has(#command:not([hidden])) :is(#flat,#globe){left:268px}
+ body:not(.reviewing) main:has(#command:not([hidden])) :is(nav,#controls){left:282px}
+}
+@media(max-width:1149px){
+ #command{width:min(100%,340px);box-shadow:8px 0 20px #0005}
+ body:has(#team:not([hidden])) #clock{display:none}
+}
+@media(max-width:620px){
+ #team{font-size:12px;padding:5px}
+ body:has(#team:not([hidden])) #health{display:none}
+}
+
+.reviewing :is(#command,#team){display:none}
+#positionTools{display:flex;gap:6px}
+#positionTools button{flex:1;padding:6px 3px;font-size:12px}
+#cotState{font:11px/1.4 system-ui;color:var(--gold)}
+#command:has(#positionTools:not([hidden])) .person{padding:7px 10px}
+#command:has(#positionTools:not([hidden])) #thread{flex-basis:62px}

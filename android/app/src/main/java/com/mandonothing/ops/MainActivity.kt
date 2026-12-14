@@ -234,6 +234,7 @@ class MainActivity : Activity() {
     private lateinit var replayFeedback: TextView
     private lateinit var replayStop: Button
     private var client: OpsClient? = null
+    private val positionShare by lazy { PositionShare(this, scope, ::showConnectionStatus) }
     private val fieldSession by lazy { FieldSessionStore(this) }
     private val fieldOffline by lazy { FieldOfflineQueueAdapter(FieldOfflineStore(this, fieldSession)) }
     private val voiceCache by lazy { VoiceClipCache.forApp(this) }
@@ -613,6 +614,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        positionShare.cancel()
+        super.onPause()
+    }
+
     override fun onStop() {
         visible = false
         flightNoticeObserver?.cancel()
@@ -697,6 +703,13 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == PositionShare.PERMISSION) {
+            if (client?.bound == true && section == Section.TASKS) {
+                showConnectionStatus(if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                    "已授权。请再次点击分享当前位置，核对本次分享。" else "未授权精确位置，未分享。")
+            }
+            return
+        }
         if (requestCode == CommPermissionCodes.RADIO || requestCode == CommPermissionCodes.MICROPHONE) {
             commFallback.permissionResult(requestCode)
             updateChannelComposer()
@@ -1297,6 +1310,17 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(WRAP, WRAP))
         taskContext = text("", 13, MUTED)
         put(tasksPanel, taskContext, 3)
+        if (client?.bound == true) put(tasksPanel, button("分享当前位置").apply {
+            setOnClickListener {
+                val active = client ?: return@setOnClickListener
+                val event = eventId ?: return@setOnClickListener
+                val actor = active.profile.optString("actor")
+                positionShare.begin(active, event, currentEventTitle().ifBlank { event }) {
+                    visible && workspaceOnline && section == Section.TASKS && active === client &&
+                        event == eventId && actor.isNotBlank() && active.profile.optString("actor") == actor
+                }
+            }
+        }, 5)
         val filterBar = row(tasksPanel)
         taskFilters = TaskStage.entries.associateWith { stage ->
             button(stage.label).apply {
@@ -1767,6 +1791,7 @@ class MainActivity : Activity() {
         val open = if (next == Section.VIDEO && !videoAvailable()) Section.LIVE else next
         if (open != Section.VIDEO) disconnectVideo()
         if (open != Section.LIVE) channelMediaViewer?.dismiss()
+        if (section != open) positionShare.cancel()
         if (section != open) stopReplay()
         section = open
         updateBackHandler()
@@ -1819,6 +1844,7 @@ class MainActivity : Activity() {
             taskFilter = TaskStage.ALL
             taskDetailKey = null
         }
+        positionShare.cancel()
         eventId = target
         client?.takeIf { it.bound }?.let {
             getPreferences(MODE_PRIVATE).edit().putString("event-" + it.localSessionKey, target).apply()
@@ -5578,6 +5604,7 @@ class MainActivity : Activity() {
 
     private fun logout() {
         if (mutationPending) return
+        positionShare.cancel()
         finishConference(returnToRadio = false)
         restoreRadioAfterCall = false
         val session = client
@@ -6090,7 +6117,7 @@ class MainActivity : Activity() {
         private const val CHANNEL_CAMERA_PERMISSION = 4288
         private const val HELP = "request_assistance"
         private const val VIDEO_IDLE_TEXT = "等待现场画面"
-        private const val DEFAULT_ADDRESS = "https://47.238.64.250:9443"
+        private const val DEFAULT_ADDRESS = "https://protocolx.mandonothing.com"
         private val BACKGROUND = Color.rgb(11, 14, 20)
         private val PANEL = Color.rgb(19, 24, 34)
         private val CHANNEL = Color.rgb(27, 34, 48)

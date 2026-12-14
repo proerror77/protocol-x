@@ -64,3 +64,9 @@ location ~ "^/api/field/events/[^/]+/channels/group-[0-9a-f]{32}/attachments(?:/
 ```
 
 运行 `nginx -t` 后再重载。用两个已绑定、同频道的测试账号发送并打开一张照片和一段短影片，再用其他频道的账号确认附件不可读取。
+
+### 地图指挥台
+
+在 protocolx.mandonothing.com 的 HTTPS 站点内引入 toc-web.locations。入口为 /toc/?view=tactical。保留原有 Passkey 和 Foundry 位置块。给 Ops 设置单独的 OPS_GOOGLE_MAPS_BROWSER_KEY，限制来源为该站点 HTTPS 和 Maps JavaScript API。该浏览器密钥在登录后提供给客户端。不得填入服务端 Routes、Foundry 或其他服务的密钥。路况仅作显示，OSRM 时间不计实时拥堵。
+
+在构建机安装 osmium、Pillow 和 numpy，复用香港路网 PBF 和高程切片，生成本地街道图。示例命令为 `python scripts/build_street_atlas.py data/roads/hk.osm.pbf data/hk-terrain data/atlas /path/to/cjk-font.ttc`。将输出整体挂载到 Ops 的 data/atlas，确认 manifest.json 的摘要与路网和高程一致。底图来自 OpenStreetMap 贡献者（ODbL，https://www.openstreetmap.org/copyright）及香港地政总署。高程着色为示意，网格边缘无数据时不能推断通行情况。生产镜像须包含 toc_web/weather.py。气象经现有香港天文台读取组件获取，仅许可开启的雷达源才会请求。该接口不会写入生产 Foundry。

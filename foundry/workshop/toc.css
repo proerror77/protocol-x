@@ -1,0 +1,5 @@
+@import url("/workbench/geo/cesium/Widgets/widgets.css");
+.toc-spatial>div:first-child {height:clamp(260px,42vh,540px);border-radius:10px;overflow:hidden;background:#143442}
+.toc-spatial small {color:var(--muted);display:block;margin:6px 0}
+.toc-dispatch {display:flex;gap:10px;flex-wrap:wrap;padding:10px 0}
+.toc-dispatch button[aria-pressed=true] {color:white;background:#145d62}
