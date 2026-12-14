@@ -5,13 +5,14 @@ from hashlib import sha256
 import json
 import os
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .bindings import can_read_task, event_and_definition, resolve
 from .models import StrictModel
-from . import field_sources, resource_options
+from . import field_reconcile, field_sources, resource_options
 from .travel_actions import HongKongPoint
 
 BASE = "/api/events/{event_id}/transfers/{transfer_id}/context"
@@ -39,6 +40,15 @@ class Bind(StrictModel):
     origin: Point
     destination: Point
     confirmed: StrictBool
+
+
+class Reconcile(StrictModel):
+    mode: Literal["project_field_task", "commit_local_receipt", "abort_uncommitted"]
+    opsVersion: int = Field(strict=True, ge=1)
+    confirmed: StrictBool
+    dispatchReceiptId: str | None = Field(default=None, min_length=1, max_length=128)
+    idempotencyKey: str | None = Field(default=None, min_length=1, max_length=128)
+    foundryRevision: int | None = Field(default=None, strict=True, ge=1)
 
 
 class Projection(BaseModel):
@@ -131,13 +141,68 @@ class TransferContext:
                  all(row["properties"][k] == v for k, v in where.items()))
         return row
 
-    def read(self, local, allow_bind):
-        data = self._post("functions", function="ReadTransferContext",
-                          input={"eventId": self.event_id, "transferId": self.transfer_id})
+    def read(self, local, allow_bind, store=None):
+        try:
+            data = self._post("functions", function="ReadTransferContext",
+                              input={"eventId": self.event_id, "transferId": self.transfer_id})
+        except HTTPException as exc:
+            if exc.status_code in (409, 503) and local.get("field_response") and store is not None:
+                leg_ok, leg_rows = self.bridge.query_scoped_rows(
+                    "TransferLeg", where={"id": self.transfer_id}, select=["id", "eventId"], limit=2
+                )
+                if leg_ok and len(leg_rows) == 0:
+                    recon = field_reconcile.inspect_pending_projection(
+                        store, self.bridge, self.event_id, self.transfer_id, local
+                    )
+                    gaps = ["Foundry 尚无对应任务投影（待同步），接单/拒单与路线核对均已隔离暂缓", *recon["blockers"]]
+                    return {
+                        "eventId": self.event_id,
+                        "transferId": self.transfer_id,
+                        "revision": None,
+                        "dispatchState": local["state"],
+                        "passengers": local["passengers"],
+                        "nonPassenger": bool(local["non_passenger"]),
+                        "driver": None,
+                        "vehicle": None,
+                        "origin": None,
+                        "destination": None,
+                        "meetingName": None,
+                        "hotelName": None,
+                        "position": None,
+                        "gaps": gaps,
+                        "opsVersion": local["version"],
+                        "canBind": False,
+                        "conflict": False,
+                        "syncState": "pending_projection",
+                        "reconciliation": recon,
+                    }
+            raise
         item = Context.model_validate(data)
         _require(item.eventId == self.event_id and item.transferId == self.transfer_id)
         _require((item.passengers == 0) == item.nonPassenger)
-        _require(not item.nonPassenger or item.dispatchState == "declined" and not item.vehicle)
+        if local.get("non_passenger"):
+            _require(not item.nonPassenger or (item.dispatchState in ("assigned", "acknowledged", "declined") and not item.vehicle))
+        else:
+            _require(not item.nonPassenger or item.dispatchState == "declined" and not item.vehicle)
+
+        # Foundry CreateTransferLeg requires passengers >= 1. For verified Ops-created non-passenger
+        # field tasks, normalize the display/conflict check only after verifying source provenance.
+        if local.get("non_passenger") and not item.nonPassenger and item.passengers == 1 and item.vehicle is None:
+            leg_meta = self._lookup(
+                "TransferLeg", self.transfer_id,
+                ["id", "eventId", "sourceSystem", "sourceId", "passengers"],
+            )
+            if (
+                leg_meta
+                and leg_meta["revision"] == item.revision
+                and leg_meta["properties"].get("sourceSystem") == "golf_ops"
+                and leg_meta["properties"].get("sourceId") == self.transfer_id
+                and leg_meta["properties"].get("passengers") == 1
+            ):
+                item.nonPassenger = True
+                item.passengers = 0
+                item.gaps.append("现场任务（不载客）· Foundry 底层人数占位为 1")
+
         conflicts = []
         for label, value, expected in (
             ("负责人", item.driver.id if item.driver else None, local["owner"]),
@@ -162,7 +227,34 @@ class TransferContext:
                 item.origin = item.destination = None
                 item.gaps.append("原始站点为占位坐标，不可用于路线")
                 break
-        may_bind = bool(allow_bind and not conflicts and item.dispatchState in ACTIVE
+        journal = None
+        if store is not None:
+            with store.connect() as conn:
+                journal = field_reconcile.active_journal_for_task(conn, self.event_id, self.transfer_id)
+        reconciliation = None
+        if journal is not None:
+            reconciliation = field_reconcile.inspect_uncertain_journal(
+                store, self.bridge, self.event_id, self.transfer_id, local, journal
+            )
+            item.position = None
+            item.gaps.append("存在跨库提交结果未知的待对账请求，已隔离待核对原回执")
+            for blocker in reconciliation["blockers"]:
+                if blocker not in item.gaps:
+                    item.gaps.append(blocker)
+            sync_state = "uncertain_outcome"
+        else:
+            sync_state = "conflict" if conflicts else "synced"
+            if sync_state == "synced" and local.get("field_response") and store is not None:
+                with store.connect() as conn:
+                    existing_sync = field_reconcile.sync_row_for_task(conn, self.event_id, self.transfer_id)
+                if existing_sync and existing_sync["sync_state"] == "pending_projection":
+                    with store.connect(write=True) as conn:
+                        field_reconcile.mark_field_task_projected(
+                            conn, self.event_id, self.transfer_id,
+                            ops_version=local["version"], foundry_revision=item.revision,
+                            at=datetime.now(timezone.utc).isoformat(),
+                        )
+        may_bind = bool(allow_bind and not conflicts and journal is None and item.dispatchState in ACTIVE
                         and not item.origin and not item.destination)
         if may_bind:
             # A rejected or missing Site projection does not imply that the two FKs are empty.
@@ -172,7 +264,14 @@ class TransferContext:
             if any(leg["properties"].get(k) is not None for k in ("originSiteId", "destinationSiteId")):
                 item.gaps.append("已有站点关联，不能重复绑定")
                 may_bind = False
-        return dict(item.model_dump(), opsVersion=local["version"], canBind=may_bind, conflict=bool(conflicts))
+        return dict(
+            item.model_dump(),
+            opsVersion=local["version"],
+            canBind=may_bind,
+            conflict=bool(conflicts),
+            syncState=sync_state,
+            reconciliation=reconciliation,
+        )
 
     def site(self, role, point):
         key = "toc-manual-" + _hash(self.event_id, self.transfer_id, role, point.latitude, point.longitude)
@@ -186,9 +285,9 @@ class TransferContext:
             existing = self._lookup("Site", site["id"], list(site))
         _require(existing and all(existing["properties"].get(k) == v for k, v in site.items()))
 
-    def bind(self, local, body, finalize):
+    def bind(self, local, body, finalize, store=None):
         _require(body.confirmed and body.origin != body.destination and local["version"] == body.opsVersion)
-        before = self.read(local, True)
+        before = self.read(local, True, store)
         sites = {role:self.site(role, getattr(body, role)) for role in ("origin", "destination")}
 
         def matches(row):
@@ -207,7 +306,7 @@ class TransferContext:
         with finalize():
             self._post("actions", action="SetTransferLegSites", input=data,
                        requestId=_hash("bind", self.event_id, data))
-        after = self.read(local, False)
+        after = self.read(local, False, store)
         _require(matches(after))
         return after
 
@@ -232,8 +331,18 @@ def register(app, settings, store, definitions, identity):
         if not can_read_task(row, definition, user):
             raise HTTPException(403, "当前身份不可查看此任务")
         props = json.loads(row["data"])
-        return dict(version=row["version"], owner=props[fields["owner"]], vehicle=props[fields["resource"]] or None,
-                    state=props[fields["status"]], passengers=props[fields["required_capacity"]])
+        field_resp = props.get("field_response")
+        return dict(
+            version=row["version"],
+            owner=props[fields["owner"]],
+            vehicle=props[fields["resource"]] or None,
+            state=props[fields["status"]],
+            passengers=props[fields["required_capacity"]],
+            title=props[fields["title"]],
+            field_response=bool(field_resp),
+            dispatched_at=field_resp.get("dispatched_at") if isinstance(field_resp, dict) else None,
+            non_passenger=bool(field_resp) and props[fields["required_capacity"]] == 0,
+        )
 
     def run(scoped, body=None, options=None):
         context, user = scoped
@@ -252,9 +361,10 @@ def register(app, settings, store, definitions, identity):
                 # Serialize only the final CAS with the existing Ops one-writer protocol.
                 with store.connect(write=True) as conn:
                     _require(snapshot(conn, context, user) == local)
+                    field_reconcile.require_no_active_journal(conn, context.event_id, context.transfer_id)
                     yield
 
-            result = context.read(local, allow) if body is None else context.bind(local, body, finalize)
+            result = context.read(local, allow, store) if body is None else context.bind(local, body, finalize, store)
             if options:
                 result = resource_options.recommend(context, store, app.state.field, result, options, user)
             elif sources:
@@ -273,7 +383,54 @@ def register(app, settings, store, definitions, identity):
     def bind(body: Bind, scoped=Depends(scope)):
         return run(scoped, body)
 
-
     @app.post(BASE+"/options")
     def options(body: resource_options.Options, scoped=Depends(scope)):
         return run(scoped, options=body)
+
+    @app.post(BASE+"/reconcile")
+    def reconcile(body: Reconcile, scoped=Depends(scope)):
+        context, user = scoped
+        if not body.confirmed:
+            raise HTTPException(409, "必须由指挥员明确勾选确认后才能执行对账或投影")
+        allow = binding_enabled(settings, context.bridge)
+        sources = field_sources.enabled(settings, context.bridge)
+        now_fn = lambda: datetime.now(timezone.utc).isoformat()
+        new_id_fn = lambda prefix: f"{prefix}-{uuid4().hex}"
+        try:
+            with store.connect() as conn:
+                local = snapshot(conn, context, user)
+            _require(local["version"] == body.opsVersion)
+            snap = lambda conn: snapshot(conn, context, user)
+            if body.mode == "project_field_task":
+                if not body.dispatchReceiptId or body.idempotencyKey is not None or body.foundryRevision is not None:
+                    raise HTTPException(422, "投影核对必须且只能提供 dispatchReceiptId")
+                field_reconcile.reconcile_project_field_task(
+                    store, definitions, context.bridge, context.event_id, context.transfer_id, local,
+                    dispatch_receipt_id=body.dispatchReceiptId, user=user, now_fn=now_fn, snapshot_fn=snap,
+                )
+            elif body.mode == "commit_local_receipt":
+                if not body.idempotencyKey or body.foundryRevision is None or body.dispatchReceiptId is not None:
+                    raise HTTPException(422, "回执对账必须提供 idempotencyKey 和 foundryRevision")
+                field_reconcile.reconcile_commit_local_receipt(
+                    store, definitions, context.bridge, context.event_id, context.transfer_id, local,
+                    idempotency_key=body.idempotencyKey, foundry_revision=body.foundryRevision,
+                    now_fn=now_fn, new_id_fn=new_id_fn, snapshot_fn=snap,
+                )
+            else:
+                if not body.idempotencyKey or body.foundryRevision is None or body.dispatchReceiptId is not None:
+                    raise HTTPException(422, "解除隔离必须提供 idempotencyKey 和 foundryRevision")
+                field_reconcile.reconcile_abort_uncommitted(
+                    store, context.bridge, context.event_id, context.transfer_id, local,
+                    idempotency_key=body.idempotencyKey, foundry_revision=body.foundryRevision,
+                    now_fn=now_fn, snapshot_fn=snap,
+                )
+            with store.connect() as conn:
+                updated_local = snapshot(conn, context, user)
+            result = context.read(updated_local, allow, store)
+            if sources:
+                result = resource_options.enrich(context, store, app.state.field, result)
+            with store.connect() as conn:
+                _require(snapshot(conn, context, user) == updated_local)
+            return result
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            raise HTTPException(503, "接驳任务对账结果未确认，请重新读取") from None

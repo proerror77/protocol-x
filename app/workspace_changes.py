@@ -14,6 +14,7 @@ CHANNEL = "ops_workspace_changed"
 EVENT_TABLES = (
     "objects", "messages", "receipts", "proposals", "pickup_flight_links",
     "arrival_plans", "arrival_history", "arrival_photos", "field_task_delivery",
+    "field_task_sync", "field_action_journal",
     "tak_deliveries", "arrival_runtime_events", "arrival_notice_receipts",
 )
 FIELD_EVENT_TABLES = ("field_channels", "field_event_roster")

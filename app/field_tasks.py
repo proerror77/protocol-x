@@ -10,6 +10,7 @@ from pydantic import UUID4, Field, field_validator
 
 from .bindings import can_read_task, event_and_definition, project_task
 from .field import DirectInput, clean, digest, expiry, stamp
+from .field_reconcile import install_field_reconcile_schema, record_pending_field_task, require_no_active_journal
 from .models import StrictModel
 from .ptt_agent import field_recipients
 from .store import dump
@@ -51,7 +52,7 @@ class PhotoInput(StrictModel):
 
 def register_field_tasks(app, field, identity):
     store, definitions = field.store, field.definitions
-    with store.connect() as conn:
+    with store.connect(write=True) as conn:
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS field_photos (
                 id TEXT PRIMARY KEY, event_id TEXT NOT NULL, task_id TEXT NOT NULL, actor TEXT NOT NULL,
@@ -63,6 +64,7 @@ def register_field_tasks(app, field, identity):
             );
             CREATE INDEX IF NOT EXISTS field_photo_task ON field_photos(event_id,task_id,sent_at);
         """)
+        install_field_reconcile_schema(conn)
 
     def get_task(conn, event_id, task_id, user):
         _, definition = event_and_definition(conn, event_id, definitions)
@@ -114,6 +116,18 @@ def register_field_tasks(app, field, identity):
                        "result": {"owner_label": person["name"], "object_version": 1, "status_label": "待接单"}}
             conn.execute("INSERT INTO receipts (id,event_id,idempotency_key,fingerprint,actor,data) VALUES (?,?,?,?,?,?)",
                          (receipt["id"], event_id, key, fingerprint, user["actor"], dump(receipt)))
+            if binding["task_type"] == "TransferLeg":
+                record_pending_field_task(
+                    conn,
+                    event_id,
+                    task_id,
+                    dispatch_receipt_id=receipt["id"],
+                    dispatch_idempotency_key=key,
+                    owner_actor=person["id"],
+                    title=body.title,
+                    ops_version=1,
+                    at=at,
+                )
             return receipt
 
     @app.post("/api/field/events/{event_id}/dispatch/arrival", status_code=201)
@@ -130,6 +144,7 @@ def register_field_tasks(app, field, identity):
                     raise HTTPException(409, "此请求编号已经用于其他派单")
                 return json.loads(previous["data"])
             row, definition = get_task(conn, event_id, str(body.task_id), user)
+            require_no_active_journal(conn, event_id, row["id"])
             data = json.loads(row["data"])
             recipients = field_recipients(row, definition)
             if (not data.get("arrival_managed") or data.get("arrival_dispatched_at") or row["version"] != body.expected_version

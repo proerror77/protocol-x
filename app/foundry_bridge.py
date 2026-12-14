@@ -677,35 +677,130 @@ class FoundryBridge:
             raise HTTPException(status, detail)
         raise HTTPException(502, f"Foundry Gateway 错误 ({status}): {detail}")
 
-    def _assigned_transfer(self, event_id: str, task_id: str, assignment: TransferAssignment) -> dict[str, Any]:
-        """Resolve exactly one assignment before using its independent Foundry revision."""
+    def inspect_assigned_transfer(
+        self,
+        event_id: str,
+        task_id: str,
+        assignment: TransferAssignment,
+    ) -> tuple[Literal["matched", "missing_projection", "conflict"], dict[str, Any] | None]:
+        """Classify a TransferLeg assignment in one scoped query without mutating Foundry."""
         where = {"id": task_id, "eventId": event_id}
-        query = {"type": "TransferLeg", "where": where, "limit": 2,
-                 "select": ["id", "eventId", "driverId", "vehicleId", "dispatchState"]}
-        conflict = HTTPException(409, "无法核实当前接单任务、人员、车辆或状态，请刷新核对")
+        query = {
+            "type": "TransferLeg",
+            "where": where,
+            "limit": 2,
+            "select": ["id", "eventId", "driverId", "vehicleId", "dispatchState"],
+        }
         try:
             status, page = self._post_gateway("/ontology/query", {"ontology": self.settings.ontology_id, "query": query})
         except Exception:
-            raise conflict from None
+            return "conflict", None
         rows = page.get("items") if isinstance(page, dict) else None
-        if status != 200 or not isinstance(rows, list) or len(rows) != 1 or page.get("cursor"):
-            raise conflict
+        if status != 200 or not isinstance(rows, list) or page.get("cursor"):
+            return "conflict", None
+        if len(rows) == 0:
+            return "missing_projection", None
+        if len(rows) != 1:
+            return "conflict", None
         row = rows[0]
-        if (not isinstance(row, dict) or row.get("ref") != {"type": "TransferLeg", "id": task_id}
-                or type(row.get("revision")) is not int or row["revision"] < 1):
-            raise conflict
+        if (
+            not isinstance(row, dict)
+            or row.get("ref") != {"type": "TransferLeg", "id": task_id}
+            or type(row.get("revision")) is not int
+            or row["revision"] < 1
+        ):
+            return "conflict", None
         props = row.get("properties")
         # Exact local retries were handled before forwarding. A matching remote
         # outcome alone cannot prove this new request was previously committed.
-        if (not isinstance(props, dict) or any(props.get(k) != v for k, v in where.items())
-                or props.get("dispatchState") != "assigned"
-                or not isinstance(assignment.driver, str) or not assignment.driver.strip()
-                or props.get("driverId") != assignment.driver
-                or props.get("vehicleId") != assignment.vehicle
-                # The native projection omits an unset optional vehicle on field tasks.
-                or ("vehicleId" not in props and not assignment.non_passenger)):
-            raise conflict
+        if (
+            not isinstance(props, dict)
+            or any(props.get(k) != v for k, v in where.items())
+            or props.get("dispatchState") != "assigned"
+            or not isinstance(assignment.driver, str)
+            or not assignment.driver.strip()
+            or props.get("driverId") != assignment.driver
+            or props.get("vehicleId") != assignment.vehicle
+            # The native projection omits an unset optional vehicle on field tasks.
+            or ("vehicleId" not in props and not assignment.non_passenger)
+        ):
+            return "conflict", None
+        return "matched", row
+
+    def _assigned_transfer(self, event_id: str, task_id: str, assignment: TransferAssignment) -> dict[str, Any]:
+        """Resolve exactly one assignment before using its independent Foundry revision."""
+        outcome, row = self.inspect_assigned_transfer(event_id, task_id, assignment)
+        if outcome != "matched" or row is None:
+            raise HTTPException(409, "无法核实当前接单任务、人员、车辆或状态，请刷新核对")
         return row
+
+    def apply_mapped_transfer_action(
+        self,
+        event_id: str,
+        body: Any,
+        user: dict[str, Any],
+        *,
+        expected_revision: int,
+    ) -> tuple[Literal["committed", "rejected", "uncertain"], int | None, dict[str, Any] | None, str | None]:
+        """Submit a preflight-verified TransferLeg response action and classify its cross-DB outcome."""
+        mapped = self.map_task_action(event_id, body)
+        if mapped is None:
+            return "rejected", 422, None, "不支持的任务操作"
+        params = dict(mapped["parameters"])
+        params["expectedRevision"] = expected_revision
+        actor_info = user or {}
+        extra_headers = {
+            "X-TOC-Actor": str(actor_info.get("actor", "unknown")),
+            "X-TOC-Role": str(actor_info.get("role", "staff")),
+        }
+        payload: dict[str, Any] = {
+            "ontology": self.settings.ontology_id,
+            "action": mapped["action"],
+            "input": params,
+            "requestId": self._normalize_request_id(body.idempotency_key),
+        }
+        try:
+            status, resp = self._post_gateway("/ontology/actions", payload, extra_headers=extra_headers)
+        except Exception as exc:
+            return "uncertain", None, None, f"Foundry Gateway 不可用: {exc}"
+        if 200 <= status < 300:
+            return "committed", status, resp if isinstance(resp, dict) else {}, None
+        detail = (
+            (resp.get("detail") or resp.get("message") or resp.get("error"))
+            if isinstance(resp, dict)
+            else None
+        ) or f"Foundry HTTP {status}"
+        if status in (400, 401, 403, 404, 409, 422):
+            return "rejected", status, resp if isinstance(resp, dict) else None, str(detail)
+        return "uncertain", status, resp if isinstance(resp, dict) else None, f"Foundry Gateway 错误 ({status}): {detail}"
+
+    def query_scoped_rows(
+        self,
+        object_type: str,
+        *,
+        where: dict[str, Any],
+        select: list[str],
+        limit: int = 2,
+    ) -> tuple[bool, list[dict[str, Any]]]:
+        """Read-only bounded query returning `(verified_ok, items)` without raising into reconciliation checks."""
+        query = {"type": object_type, "where": where, "select": select, "limit": limit}
+        try:
+            status, page = self._post_gateway("/ontology/query", {"ontology": self.settings.ontology_id, "query": query})
+        except Exception:
+            return False, []
+        rows = page.get("items") if isinstance(page, dict) else None
+        if status != 200 or not isinstance(rows, list) or page.get("cursor"):
+            return False, []
+        return True, rows
+
+    def query_dispatch_state_log(self, task_id: str, request_id: str) -> tuple[bool, list[dict[str, Any]]]:
+        """Read-only lookup of TransferLegDispatchStateLog by processId and requestId."""
+        return self.query_scoped_rows(
+            "TransferLegDispatchStateLog",
+            where={"processId": task_id, "requestId": self._normalize_request_id(request_id)},
+            select=["id", "processId", "property", "oldState", "newState", "action", "requestId", "actor", "timestamp"],
+            limit=2,
+        )
 
     def forward_task_action(
         self,

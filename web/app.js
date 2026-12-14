@@ -1,7 +1,7 @@
 import { createFlightBoard, hasHongKongArrivals } from './flights.js?v=reception-1';
 import { createArrivalDesk } from './arrival-desk.js?v=reception-runtime-1';
 import { createPickupDesk } from './pickup.js?v=reception-1';
-import { taskDeliveryLabel } from './transfer-context.js';
+import { taskDeliveryLabel, taskSyncLabel } from './transfer-context.js';
 import { createTacticalMap } from './tactical-map.js?v=terrain-1';
 import { createVideoWall } from './video-wall.js?v=vid-2';
 import { createAgentConsole } from './agent-console.js?v=review-2';
@@ -66,7 +66,7 @@ const receptionDesk = createArrivalDesk({
 });
 
 const tacticalMap = createTacticalMap({
-  api, context: () => state, showSuccess, showError, selectTask,
+  api, context: () => state, showSuccess, showError, selectTask, refreshWorkspace: refresh,
 });
 const videoWall = createVideoWall({
   api, context: () => state, showSuccess, showError,
@@ -254,6 +254,8 @@ function renderTaskCard(task, arrival) {
       task.pickup_at ? taskMeta('接机时间', pickupTime(task.pickup_at)) : null));
   const delivery = taskDeliveryLabel(task, state);
   if (delivery) card.append(create('div', 'task-description', delivery));
+  const syncLabel = taskSyncLabel(task, state);
+  if (syncLabel) card.append(create('div', 'task-description', syncLabel));
   const progress = create('div', 'progress-list');
   for (const item of task.progress) {
     const status = ['completed', 'done', 'confirmed'].includes(item.status) ? 'done'
