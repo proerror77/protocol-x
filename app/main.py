@@ -27,7 +27,7 @@ from .field_conference import register_conferences
 from .field_tasks import register_field_tasks
 from .flights import ArrivalFeed, register_flights
 from .flight_dispatch import ENGINE
-from .foundry_bridge import FoundryBridge, FoundryBridgeSettings, register_foundry_bridge
+from .foundry_bridge import FoundryBridge, FoundryBridgeSettings, TransferAssignment, register_foundry_bridge
 from .pickup_scenario import register_pickup_scenario
 from .pickup_watch import PickupWatch, register_pickup_watch
 from .pilot import PilotSettings, pilot_lifespan, register_ptt
@@ -413,9 +413,20 @@ def create_app(db_path=None):
             if active_bridge is not None and not deduplicated:
                 _, definition = event_and_definition(conn, event_id, definitions)
                 row = resolve(conn, event_id, body.target_ref.model_dump())
-                pickup_at = json.loads(row["data"]).get(definition["binding"].get("pickup_time"))
+                data = json.loads(row["data"])
+                binding = definition["binding"]
+                pickup_at = data.get(binding.get("pickup_time"))
                 if active_bridge.settings.mode == "primary":
-                    active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
+                    assignment = None
+                    if (body.target_ref.object_type == "TransferLeg"
+                            and body.action_type in ("acknowledge", "decline_response")
+                            and transfer_context.enabled(settings, active_bridge)):
+                        # Neither response changes the assignment checked in this transaction.
+                        assignment = TransferAssignment(
+                            driver=data[binding["owner"]], vehicle=data[binding["resource"]],
+                            non_passenger=bool(data.get("field_response")) and data[binding["required_capacity"]] == 0,
+                        )
+                    active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at, assignment=assignment)
         if active_bridge is not None and active_bridge.settings.mode == "shadow" and not deduplicated:
             active_bridge.forward_task_action(event_id, body, user, pickup_at=pickup_at)
         return receipt

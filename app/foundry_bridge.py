@@ -65,6 +65,13 @@ TAK_CATEGORY_TO_FOUNDRY = {
 
 
 @dataclass(frozen=True)
+class TransferAssignment:
+    driver: str
+    vehicle: str | None
+    non_passenger: bool
+
+
+@dataclass(frozen=True)
 class FoundryBridgeSettings:
     gateway_url: str
     ontology_id: str = "TocOperations"
@@ -670,6 +677,36 @@ class FoundryBridge:
             raise HTTPException(status, detail)
         raise HTTPException(502, f"Foundry Gateway 错误 ({status}): {detail}")
 
+    def _assigned_transfer(self, event_id: str, task_id: str, assignment: TransferAssignment) -> dict[str, Any]:
+        """Resolve exactly one assignment before using its independent Foundry revision."""
+        where = {"id": task_id, "eventId": event_id}
+        query = {"type": "TransferLeg", "where": where, "limit": 2,
+                 "select": ["id", "eventId", "driverId", "vehicleId", "dispatchState"]}
+        conflict = HTTPException(409, "无法核实当前接单任务、人员、车辆或状态，请刷新核对")
+        try:
+            status, page = self._post_gateway("/ontology/query", {"ontology": self.settings.ontology_id, "query": query})
+        except Exception:
+            raise conflict from None
+        rows = page.get("items") if isinstance(page, dict) else None
+        if status != 200 or not isinstance(rows, list) or len(rows) != 1 or page.get("cursor"):
+            raise conflict
+        row = rows[0]
+        if (not isinstance(row, dict) or row.get("ref") != {"type": "TransferLeg", "id": task_id}
+                or type(row.get("revision")) is not int or row["revision"] < 1):
+            raise conflict
+        props = row.get("properties")
+        # Exact local retries were handled before forwarding. A matching remote
+        # outcome alone cannot prove this new request was previously committed.
+        if (not isinstance(props, dict) or any(props.get(k) != v for k, v in where.items())
+                or props.get("dispatchState") != "assigned"
+                or not isinstance(assignment.driver, str) or not assignment.driver.strip()
+                or props.get("driverId") != assignment.driver
+                or props.get("vehicleId") != assignment.vehicle
+                # The native projection omits an unset optional vehicle on field tasks.
+                or ("vehicleId" not in props and not assignment.non_passenger)):
+            raise conflict
+        return row
+
     def forward_task_action(
         self,
         event_id: str,
@@ -678,6 +715,7 @@ class FoundryBridge:
         *,
         pickup_at: str | None = None,
         current_resource_id: str | None = None,
+        assignment: TransferAssignment | None = None,
     ) -> dict[str, Any] | None:
         ref = body.target_ref
         object_type = ref.object_type
@@ -685,11 +723,12 @@ class FoundryBridge:
         action_type = body.action_type
 
         # Resolve live Foundry object to align revision and current assigned resource/state
-        live = (
-            self._resolve_live_object(object_type, object_id)
-            if object_type in ("TransferLeg", "Session")
-            else None
-        )
+        if assignment is not None:
+            live = self._assigned_transfer(event_id, object_id, assignment)
+        elif object_type in ("TransferLeg", "Session"):
+            live = self._resolve_live_object(object_type, object_id)
+        else:
+            live = None
         if self.settings.delivery_event_id and self.settings.mode == "primary" and (
             not live or self._extract_prop(live, "eventId") != event_id or self._extract_revision(live) is None
         ):
