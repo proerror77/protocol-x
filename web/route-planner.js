@@ -50,7 +50,7 @@ export function routePlanner({ panel, api, context, change, fit, eta }) {
     return {origin:pointObject(origin), destination:pointObject(destination), ...(via?{via:pointObject(via)}:{})};
   }
   function display() {
-    eta?.setRoute(points());
+    eta?.setRoute(points(),link);
     const route = result.routes[selected];
     button('impact').hidden = !(context().bootstrap?.route_impacts && route.digest);
     button('impact').disabled = false;
@@ -187,6 +187,14 @@ export function routePlanner({ panel, api, context, change, fit, eta }) {
   return {
     reset, pick, observe, start: () => start(null),
     get transfer() {return link;},
+    evidence(row) {
+      if(!link || link.kind!=='task' || link.event!==row.eventId || link.id!==row.transferId ||
+         link.opsVersion!==row.opsVersion || link.revision!==row.revision || !result || Date.now()>=expires ||
+         panel.hidden || active || picking || via || tracking || !origin || !destination ||
+         origin[0]!==row.origin?.latitude || origin[1]!==row.origin?.longitude ||
+         destination[0]!==row.destination?.latitude || destination[1]!==row.destination?.longitude)return null;
+      return eta?.evidence?.(link) ?? null;
+    },
     pickForTransfer(binding) {start(null,binding);},
     useTransfer(binding,a,b) {
       start([a.latitude,a.longitude],binding);

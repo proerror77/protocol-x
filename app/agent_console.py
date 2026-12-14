@@ -47,6 +47,10 @@ def _build_ontology_snapshot(conn, event_id: str, definitions: dict, user: dict,
              if can_read_task(row, definition, user)]
     resource_type = binding["resource_type"]
     task_type = binding["task_type"]
+    governed = (os.getenv("OPS_FIELD_SOURCES_ENABLED") == "1" and binding["task_type"] == "TransferLeg")
+    if governed:
+        for task in tasks:
+            task["replacement_options"] = []
     reserved_ids = {t["resource_ref"]["id"] for t in tasks if t.get("resource_ref")}
     resources = []
     for res in by_type.get(resource_type, []):
@@ -58,7 +62,7 @@ def _build_ontology_snapshot(conn, event_id: str, definitions: dict, user: dict,
             "capacity": res["data"].get(binding["resource_capacity"]),
             "ready": ready,
             "reserved": res["id"] in reserved_ids,
-            "available": ready and res["id"] not in reserved_ids,
+            "available": not governed and ready and res["id"] not in reserved_ids,
         })
 
     return {
@@ -117,7 +121,10 @@ def _plan_from_prompt(conn, event_id: str, definitions: dict, user: dict, body: 
     want_progress = any(k in prompt for k in ("会合", "登车", "推进", "下一步", "节点"))
     want_plan = any(k in prompt for k in ("计划", "方案", "调度", "怎么", "建议", "优化"))
 
-    if want_replace and target:
+    governed = os.getenv("OPS_FIELD_SOURCES_ENABLED") == "1" and definition["binding"]["task_type"] == "TransferLeg"
+    if governed:
+        notes.append("请在地图的任务联动中查看规则 Agent 建议，逐项核实司机资格、车辆占用、定位和路况。")
+    if want_replace and target and not governed:
         row = rows_by_id.get(target["ref"]["id"])
         avail = candidates(conn, event_id, row, definition) if row is not None else []
         if avail:
@@ -192,7 +199,7 @@ def _plan_from_prompt(conn, event_id: str, definitions: dict, user: dict, body: 
             })
 
     # If user asked for an overall dispatch plan or summary without a specific single verb, propose actionable next steps
-    if want_plan and not (want_replace or want_reschedule or want_ack or want_progress):
+    if want_plan and not governed and not (want_replace or want_reschedule or want_ack or want_progress):
         for t in tasks:
             row = rows_by_id.get(t["ref"]["id"])
             if "故障" in (t.get("resource_label") or "") or "故障" in t["title"]:

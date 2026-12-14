@@ -14,6 +14,9 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 internal class OpsClient(address: String, private val accessCode: String, allowLocalHttp: Boolean, private val callsign: String) : OperatorClient(address, accessCode, allowLocalHttp) {
+    init {
+        require(URI(origin).host != "47.238.64.250") { "旧服务器地址已停用，请恢复默认服务器并重新登录。" }
+    }
     val bound: Boolean get() = accessCode.startsWith("pxd-")
     val localSessionKey: String by lazy { fingerprint(origin + "|" + accessCode) }
     var channelFeedSupported = true
@@ -34,6 +37,13 @@ internal class OpsClient(address: String, private val accessCode: String, allowL
             JSONObject().put("ceremony", ceremony).put("credential", credential).apply {
                 if (invite != null) put("invite_code", invite)
             })
+
+    suspend fun sharePosition(eventId: String, fix: PositionFix) {
+        check(bound && origin.startsWith("https://") && eventId.isNotBlank())
+        val body = fix.confirmedBody(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos())
+        val reply = request(fieldPath(eventId, "position"), body)
+        fix.verify(reply, java.time.Instant.now())
+    }
 
     suspend fun fieldLogout() = request("/api/field/logout", JSONObject())
 

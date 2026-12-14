@@ -59,8 +59,9 @@ export function trafficEta({panel, api, context, availability, draw, reviews}) {
   const button = panel.querySelector('[data-route=eta]');
   const label = panel.querySelector('[data-eta=label]');
   const detail = panel.querySelector('[data-eta=detail]');
-  let route, pending, timer;
+  let route, binding, proof, pending, timer;
   function clear() {
+    proof=null;
     reviews?.bind(null);
     pending?.abort();
     pending = null;
@@ -78,8 +79,9 @@ export function trafficEta({panel, api, context, availability, draw, reviews}) {
     button.hidden = row.hidden || Boolean(reason);
     detail.textContent = row.hidden ? '' : reason || '手动查询 Google Maps 路况路线 · 按次计费';
   }
-  function setRoute(points) {
+  function setRoute(points,link) {
     route = points;
+    binding = points && !points.via && link?.kind==='task' ? link : null;
     sync();
   }
   button.onclick = async () => {
@@ -100,6 +102,8 @@ export function trafficEta({panel, api, context, availability, draw, reviews}) {
         return;
       }
       const result = observation(data, Date.now());
+      if(binding && typeof data.etaEvidence==='string' && data.etaEvidence)
+        proof={token:data.etaEvidence,expires:result.expires};
       label.textContent = result.label;
       detail.textContent = result.detail;
       if (data.needsReview && data.reviewStatus === 'unconfirmed') {
@@ -129,5 +133,9 @@ export function trafficEta({panel, api, context, availability, draw, reviews}) {
       }
     }
   };
-  return {setRoute, sync};
+  function evidence(link) {
+    return binding && link===binding && link.kind==='task' && context().eventId===link.event &&
+      context().role==='dispatcher' && !availability() && !panel.hidden && proof?.expires>Date.now() ? proof : null;
+  }
+  return {setRoute, sync, evidence};
 }

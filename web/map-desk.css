@@ -148,3 +148,15 @@ body.cockpit-mode .tactical-toolbar-right #map-transfer:not([hidden]) {display:i
   #transfer-context {padding:12px}
   #transfer-context .transfer-actions button {flex:1 1 auto}
 }
+
+#transfer-context [data-field=panel] {margin-top:14px;padding-top:12px;border-top:1px solid var(--rule)}
+#transfer-context .field-options {display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+#transfer-context [data-field=suggest]:enabled {background:var(--aqua);color:#083435;font-weight:650}
+#transfer-context [data-field=result] {margin:10px 0;padding:9px 12px;background:#0d2031;border-left:2px solid var(--aqua);white-space:pre-line;overflow-wrap:anywhere}
+#transfer-context [data-field=result].hold {border-color:#ffca80;color:#ffda9e}
+#transfer-context [data-field=editor] {margin:12px 0 0;overflow-wrap:anywhere}
+#transfer-context [data-field=editor] summary {font-weight:600;cursor:pointer}
+#transfer-context [data-field=editor] input {width:100%;min-width:0;margin-top:5px;background:#0d2031;color:var(--paper);padding:8px;border:1px solid #405d73;border-radius:6px;font:inherit}
+#transfer-context [data-field=editor] .transfer-actions {margin-top:8px}
+#transfer-context [data-field=feedback] {color:#ffda9e}
+#transfer-context [data-field=feedback]:empty {display:none}

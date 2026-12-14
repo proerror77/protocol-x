@@ -221,6 +221,7 @@
               <div data-transfer="body" hidden>
                 <dl>
                   <dt>任务负责人</dt><dd data-transfer="person"></dd>
+                  <dt data-transfer="credential-key" hidden>司机资格</dt><dd data-transfer="credential" hidden></dd>
                   <dt>车辆与座位</dt><dd data-transfer="vehicle"></dd>
                   <dt>现场位置</dt><dd data-transfer="position"></dd>
                   <dt>接待资料</dt><dd data-transfer="reference"></dd>
@@ -233,6 +234,37 @@
                   <button class="tactical-btn" type="button" data-transfer="current">从现场到终点</button>
                   <button class="tactical-btn" type="button" data-transfer="pick" hidden>在地图选取起终点</button>
                 </div>
+                <section data-field="panel" hidden>
+                  <div class="field-options">
+                    <button type="button" class="tactical-btn" data-field="suggest">规则 Agent · 核对备选资源</button>
+                    <small data-field="basis"></small>
+                  </div>
+                  <div data-field="result" aria-live="polite" hidden></div>
+                  <details data-field="editor">
+                    <summary>核实司机资格与 ATAK 设备</summary>
+                    <p>仅更新当前活动的记录。不会变更成员角色、改派车辆或通知现场。</p>
+                    <button type="button" class="tactical-btn" data-field="reload">读取活动成员</button>
+                    <label>核实对象<select data-field="member" disabled></select></label>
+                    <div data-field="record" hidden>
+                      <p data-field="summary"></p>
+                      <label>资格有效至（香港时间）<input type="datetime-local" data-field="until"></label>
+                      <div class="transfer-actions">
+                        <button type="button" class="tactical-btn" data-field="qualify">确认司机资格</button>
+                        <button type="button" class="tactical-btn" data-field="revoke">撤销资格</button>
+                      </div>
+                      <p data-field="ata-status"></p>
+                      <div data-field="ata" hidden>
+                        <label>已核实的 ATAK 设备 UID<input data-field="uid" type="text" autocomplete="off" spellcheck="false" maxlength="128"></label>
+                        <div class="transfer-actions">
+                          <button type="button" class="tactical-btn" data-field="link">确认绑定设备</button>
+                          <button type="button" class="tactical-btn" data-field="unlink">解除绑定</button>
+                          <button type="button" class="tactical-btn" data-field="refresh">核对 ATAK 位置</button>
+                        </div>
+                      </div>
+                    </div>
+                    <p data-field="feedback" role="status"></p>
+                  </details>
+                </section>
                 <section data-transfer="confirmation" hidden>
                   <strong data-transfer="title"></strong>
                   <p data-transfer="points"></p>

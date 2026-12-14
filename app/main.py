@@ -41,7 +41,7 @@ from .channel_feed import ChannelWakeups
 from .agent_console import register_agent_console
 from .opensky import OpenSky
 from .route_planner import RouteInput, plan_route
-from . import traffic_eta, traffic_review, transfer_context
+from . import traffic_eta, traffic_review, transfer_context, field_sources
 from .travel_actions import HongKongPoint
 from toc_web.weather import Weather
 from .tak import TakSettings, register_tak, tak_projection
@@ -180,6 +180,7 @@ def create_app(db_path=None):
     if voice_archive:
         register_voice_archive(app, voice_archive, settings.media.event_id, identity)
     transport = register_tak(app, identity, store, tak)
+    field_sources.register(app, settings, store, definitions, identity, field, transport)
     if tak and tak.ptt_events:
         register_tak_ptt(app, store, transport, settings.media)
     rns_processor = EnvelopeProcessor(
@@ -246,6 +247,7 @@ def create_app(db_path=None):
         # Only a browser key restricted to this website. Never reuse a server credential.
         return {"googleBrowserKey": os.getenv("OPS_GOOGLE_MAPS_BROWSER_KEY") or None,
                 "atlas": has_atlas,
+                "fieldSources": user["role"] == "dispatcher" and field_sources.enabled(settings, app.state.foundry_bridge),
                 "transferContext": user["role"] == "dispatcher" and transfer_context.enabled(settings, app.state.foundry_bridge),
                 "canBindSites": user["role"] == "dispatcher" and transfer_context.binding_enabled(settings, app.state.foundry_bridge),
                 "trafficReviews": user["role"] == "dispatcher" and traffic_review.enabled(settings, app.state.foundry_bridge),
@@ -268,6 +270,8 @@ def create_app(db_path=None):
         response.headers["Cache-Control"] = "private, no-store"
         bridge = app.state.foundry_bridge
         eta = traffic_eta.query(event_id, body, settings, bridge)
+        if field_sources.enabled(settings, bridge) and not body.via:
+            eta = traffic_eta.remember(eta, event_id, user, body)
         return traffic_review.attach(eta, bridge, event_id) if traffic_review.enabled(settings, bridge) else eta
 
     @app.post("/api/events/{event_id}/routes")
