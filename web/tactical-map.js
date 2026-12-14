@@ -302,7 +302,6 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     ground=googleGround(root.querySelector('#google-ground'),map,()=>{
       if(BASEMAPS[activeBasemapKey]?.type)fallback();
     });
-    configureBase();
     for (const key of Object.keys(overlayGroups)) {
       const group = overlayGroups[key];
       try {
@@ -375,6 +374,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     canvas.classList.toggle('atlas-view',key==='atlas');
     map.setMaxBounds(key==='atlas'?[[22.08,113.72],[22.67,114.58]]:null);
     const cfg=BASEMAPS[key];
+    map.setMaxZoom(cfg.maxZoom ?? 19);
     renderBasemapControls();
     field('base-status').textContent=cfg.label+' · 加载中';
     if(cfg.type) {
@@ -576,7 +576,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     const link = links.find(item => item.uid === preferredUid) || links[0];
     const point = link && mapState?.entities.find(item => item.uid === link.uid && item.layer === 'friendly_pli');
     field('route').hidden = context().role !== 'dispatcher';
-    field('route').disabled=config?.canPlan===false;
+    field('route').disabled=!config?.canPlan;
     field('route').title=field('route').disabled?'道路规划服务未配置':'选择起终点并规划路线';
     planner.observe(point && valid(point) ? point : null);
     field('task').textContent = task ? task.title : '任务定位';
@@ -914,7 +914,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     preferredUid = signature = undefined;
     nextAir = nextWeather = 0;
     stations=[];
-    if(map && context().eventId)configureBase();
+    config=null;
+    baseEpoch++;
     localPoints = [];
     flightEntities = [];
     drawAir();
@@ -1138,7 +1139,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       if (collapseLayers) setMode('fused');
       stage.classList.add('layers-collapsed');
       setPanelState(true);
-      ensureMap();
+      if(ensureMap() && !config && context().eventId)configureBase();
       setTimeout(() => map?.invalidateSize(), 80);
       refresh();
     }
