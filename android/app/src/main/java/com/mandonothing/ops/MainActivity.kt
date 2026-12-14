@@ -1091,7 +1091,7 @@ class MainActivity : Activity() {
             uri.encodedAuthority != BuildConfig.PASSKEY_HOST || uri.encodedPath != "/activate" ||
             uri.encodedQuery != null
         ) return false
-        val token = uri.encodedFragment?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{43}")) } ?: return false
+        val token = extractActivationToken(uri.encodedFragment, intent.getStringExtra("activation_token")) ?: return false
         val pending = loginJob
         scope.launch {
             pending?.join()
@@ -6147,6 +6147,9 @@ internal fun resolveConfiguredServer(saved: String?, fallback: String): String =
 
 internal fun emailActivationClient(savedServer: String?, defaultAddress: String, allowLocalHttp: Boolean): OpsClient =
     OpsClient(resolveConfiguredServer(savedServer, defaultAddress), "", allowLocalHttp, "")
+
+internal fun extractActivationToken(fragment: String?, extra: String?): String? =
+    listOfNotNull(fragment, extra).firstOrNull { it.matches(Regex("[A-Za-z0-9_-]{43}")) }
 
 internal fun unauthorizedMessage(error: OpsException, emailEnrollment: Boolean): String =
     error.message?.takeIf { it.isNotBlank() && !it.startsWith("请求失败（HTTP ") }

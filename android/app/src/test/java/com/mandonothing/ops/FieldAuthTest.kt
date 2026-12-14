@@ -42,6 +42,16 @@ class FieldAuthTest {
     }
 
     @Test
+    fun extractActivationTokenSupportsFragmentAndIntentExtra() {
+        val valid = "a".repeat(43)
+        val other = "b".repeat(43)
+        assertEquals(valid, extractActivationToken(valid, other))
+        assertEquals(valid, extractActivationToken(null, valid))
+        assertEquals(valid, extractActivationToken("short", valid))
+        assertEquals(null, extractActivationToken("too-short", "bad!char" + "a".repeat(35)))
+    }
+
+    @Test
     fun unauthorizedMessagePrefersServerDetailAndUsesAccuratePasskeyFallback() {
         assertEquals(
             "请使用 Passkey 重新登录",
