@@ -117,3 +117,34 @@ body.cockpit-mode .tactical-toolbar-right #map-reviews:not([hidden]) {display:in
 #traffic-reviews article p {margin:4px 0;color:#ccdeec}
 #traffic-reviews small,#traffic-reviews .review-note {font-size:12px;color:#b0c9dd}
 #traffic-reviews .review-note {margin:14px 0 0}
+body.cockpit-mode .tactical-toolbar-right #map-transfer:not([hidden]) {display:inline-flex}
+#transfer-context {
+  width:min(540px,calc(100vw - 24px));max-height:calc(100dvh - 32px);
+  padding:18px;overflow:auto;background:var(--ocean);color:var(--paper);
+  border:1px solid #405d73;border-radius:12px;font-size:13px;line-height:1.6;
+}
+#transfer-context::backdrop {background:#04152480}
+#transfer-context header,.transfer-actions,.transfer-route:not([hidden]) {
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+}
+#transfer-context h2 {margin:0 auto 0 0;font-size:17px}
+#transfer-context label {display:block;margin-top:12px;color:#c0d5df}
+#transfer-context select {display:block;width:100%;min-width:0;margin-top:6px;background:#0d2031;color:var(--paper);font-size:14px}
+#transfer-context dl {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 14px;border-block:1px solid var(--rule);padding:12px 0}
+#transfer-context dt {color:#94b5c6}
+#transfer-context dd {margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#transfer-context [data-transfer=status] {color:var(--aqua)}
+#transfer-context [data-transfer=status].conflict,#transfer-context [data-transfer=gaps] {color:#ffd18c}
+#transfer-context [data-transfer=confirmation] {border-top:1px solid var(--rule);margin-top:14px;padding-top:14px}
+#transfer-context [data-transfer=confirm] {vertical-align:middle}
+#transfer-context [data-transfer=bind] {margin-top:12px}
+#transfer-context [data-transfer=pick], #transfer-context [data-transfer=bind]:enabled,
+#route-panel [data-transfer=preview] {color:#083435;background:var(--aqua)}
+.transfer-route {margin-bottom:8px;font-size:13px;color:var(--paper);overflow-wrap:anywhere}
+.transfer-route span {flex:1 1 150px}
+@container (max-width:560px) {
+  .tactical-workspace .tactical-toolbar-right {flex-basis:100%;flex-wrap:wrap}
+  .tactical-workspace .tactical-toolbar-right .tactical-btn {padding:6px 8px;flex:1 1 auto}
+  #transfer-context {padding:12px}
+  #transfer-context .transfer-actions button {flex:1 1 auto}
+}

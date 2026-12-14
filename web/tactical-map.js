@@ -1,3 +1,4 @@
+import { transferContext } from './transfer-context.js';
 import { trafficReviews } from './traffic-review.js';
 import { trafficEta } from './traffic-eta.js';
 import { googleGround } from './google-ground.js';
@@ -173,7 +174,7 @@ function escapeHtml(text) {
     .replaceAll('"', '&quot;');
 }
 
-export function createTacticalMap({ api, context, showSuccess, showError }) {
+export function createTacticalMap({ api, context, showSuccess, showError, selectTask }) {
   const root = document.querySelector('#tactical-workspace');
   if (!root) return { refresh: () => {}, setVisible: () => {} };
 
@@ -280,6 +281,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   const planner = routePlanner({
     panel: routePanel, api, context, eta,
     change() {
+      transfers.routeChanged();
       field('route').setAttribute('aria-pressed',String(!routePanel.hidden));
       routeGroup?.clearLayers();
       const { origin, destination, line, via, previous } = planner.geometry;
@@ -300,6 +302,16 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     fit(line) {
       map?.fitBounds(line, {padding: [35,35], animate:false});
       terrain?.fit(line);
+    },
+  });
+  const transfers=transferContext({root,api,context,planner,selectTask,
+    prepare() {
+      setMode('fused');
+      if(dropMode)dropPointBtn.click();
+    },
+    focus(point) {
+      if (terrain) terrain.focus(point.latitude,point.longitude,16);
+      else if(map) map.setView([point.latitude,point.longitude],16);
     },
   });
   field('route').onclick = () => {
@@ -350,6 +362,18 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     }
     showCenter();
     map.on('moveend mouseout',showCenter);
+    // Leaflet features (including the airport zone) can consume a click before
+    // it reaches the map. Only claim it when the planner accepts a point.
+    canvas.addEventListener('click', event => {
+      if (!event.target.closest('.leaflet-overlay-pane, .leaflet-marker-pane, .leaflet-tooltip-pane') ||
+          !event.detail || map.dragging.moved() || map.boxZoom.moved()) return;
+      const {lat,lng}=map.mouseEventToLatLng(event);
+      if (planner.pick([lat,lng])) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        map.closePopup();
+      }
+    },true);
     map.on('click', (e) => {
       if (planner.pick([e.latlng.lat, e.latlng.lng]) || !dropMode) return;
       pendingLatLng = e.latlng;
@@ -380,6 +404,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       config={};
     }
     reviews.configure(config.trafficReviews === true);
+    transfers.configure(config);
     let saved;
     try {saved=localStorage.getItem('toc-base-v2');} catch {}
     setBasemap(available(saved)?saved:config.googleBrowserKey?'google':config.atlas?'atlas':'street');
@@ -604,7 +629,9 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     const { data, selectedRef, eventId } = context();
     const task = data?.tasks.find(({ ref }) => ref.id === selectedRef?.id
       && ref.object_type === selectedRef.object_type && ref.ontology_id === selectedRef.ontology_id);
-    const links = task ? taskLocations(task, eventId) : [];
+    transfers.tick();
+    const pilot=context().bootstrap?.mode==='pilot';
+    const links = task && !pilot ? taskLocations(task, eventId) : [];
     if (uid !== undefined) preferredUid = uid;
     const link = links.find(item => item.uid === preferredUid) || links[0];
     const point = link && mapState?.entities.find(item => item.uid === link.uid && item.layer === 'friendly_pli');
@@ -615,6 +642,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     field('task').textContent = task ? task.title : '任务定位';
     field('check').disabled = !task;
     field('evidence').textContent = !task ? '选择任务查看位置依据'
+      : pilot && config?.transferContext ? '打开任务联动核对人员、车辆与位置'
       : !link ? '未绑定定位设备 · 需现场核实'
       : !point ? `${link.label} · 缺少位置观测`
       : !valid(point) ? `${link.label} · 位置已过期或时间无效`
@@ -952,6 +980,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     stations=[];
     config=null;
     reviews.configure(false);
+    transfers.configure(null);
     baseEpoch++;
     localPoints = [];
     flightEntities = [];
@@ -1172,7 +1201,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     visible = Boolean(nextVisible);
     root.hidden = !visible;
     eta.sync();
-    if (!visible) { reviews.dismiss(); closeTerrain(); }
+    if (!visible) { transfers.hide(); reviews.dismiss(); closeTerrain(); }
     if (visible) {
       if (collapseLayers) setMode('fused');
       stage.classList.add('layers-collapsed');

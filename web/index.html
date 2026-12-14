@@ -177,6 +177,7 @@
                 <button class="tactical-btn" type="button" data-view="tactical" id="map-expand">全屏 ↗</button>
                 <button type="button" class="tactical-btn" id="tactical-refresh">同步</button>
                 <button type="button" class="tactical-btn" id="tactical-toggle-layers">图层</button>
+                <button type="button" class="tactical-btn" id="map-transfer" aria-haspopup="dialog" hidden>任务联动</button>
                 <button type="button" class="tactical-btn" id="map-reviews" aria-haspopup="dialog" hidden>路况复核</button>
 
               </div>
@@ -187,6 +188,9 @@
               <span id="map-radar">雷达待同步</span>
             </div>
             <div id="route-panel" hidden>
+              <div class="transfer-route" hidden data-transfer="banner"><span data-transfer="caption"></span>
+                <button type="button" class="tactical-btn" data-transfer="preview" hidden>核对绑定</button>
+              </div>
               <div class="route-actions">
                 <button type="button" data-route="pick">重选两点</button>
                 <button type="button" data-route="via" disabled>加途经点</button>
@@ -207,6 +211,36 @@
                 </div>
               </div>
             </div>
+            <dialog id="transfer-context" aria-labelledby="transfer-title">
+              <header><h2 id="transfer-title">任务联动</h2>
+                <button class="tactical-btn" type="button" data-transfer="refresh">重新核实</button>
+                <button class="tactical-btn" type="button" data-transfer="dismiss" aria-label="返回地图">×</button>
+              </header>
+              <label>接驳任务<select data-transfer="tasks"></select></label>
+              <p role="status" data-transfer="status"></p>
+              <div data-transfer="body" hidden>
+                <dl>
+                  <dt>任务负责人</dt><dd data-transfer="person"></dd>
+                  <dt>车辆与座位</dt><dd data-transfer="vehicle"></dd>
+                  <dt>现场位置</dt><dd data-transfer="position"></dd>
+                  <dt>接待资料</dt><dd data-transfer="reference"></dd>
+                  <dt>已核实端点</dt><dd data-transfer="sites"></dd>
+                </dl>
+                <p data-transfer="gaps"></p>
+                <div class="transfer-actions">
+                  <button class="tactical-btn" type="button" data-transfer="focus">查看位置</button>
+                  <button class="tactical-btn" type="button" data-transfer="route">规划任务路线</button>
+                  <button class="tactical-btn" type="button" data-transfer="current">从现场到终点</button>
+                  <button class="tactical-btn" type="button" data-transfer="pick" hidden>在地图选取起终点</button>
+                </div>
+                <section data-transfer="confirmation" hidden>
+                  <strong data-transfer="title"></strong>
+                  <p data-transfer="points"></p>
+                  <label><input type="checkbox" data-transfer="confirm">已核实起终点。首次绑定后无法在此修改。</label>
+                  <button class="tactical-btn" type="button" data-transfer="bind" disabled>确认绑定至 Foundry</button>
+                </section>
+              </div>
+            </dialog>
             <dialog id="traffic-reviews" aria-labelledby="review-title">
               <header>
                 <h2 id="review-title">本活动 · 路况复核</h2>
