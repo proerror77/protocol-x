@@ -1,3 +1,4 @@
+import { trafficReviews } from './traffic-review.js';
 import { trafficEta } from './traffic-eta.js';
 import { googleGround } from './google-ground.js';
 import { routePlanner } from './route-planner.js';
@@ -251,8 +252,11 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   let routeGroup;
   const routePanel = root.querySelector('#route-panel');
   let trafficLine, googleReady = false;
+  const reviews = trafficReviews({
+    root, api, context, alternatives: () => planner.alternatives(),
+  });
   const eta = trafficEta({
-    panel: routePanel, api, context,
+    panel: routePanel, api, context, reviews,
     availability() {
       if (!visible || document.hidden) return '返回地图后可查询路况。';
       if (terrainRequest || mode !== 'fused') return '请切换到二维融合地图查询路况。';
@@ -375,6 +379,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       if(epoch!==generation)return;
       config={};
     }
+    reviews.configure(config.trafficReviews === true);
     let saved;
     try {saved=localStorage.getItem('toc-base-v2');} catch {}
     setBasemap(available(saved)?saved:config.googleBrowserKey?'google':config.atlas?'atlas':'street');
@@ -946,6 +951,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     nextAir = nextWeather = 0;
     stations=[];
     config=null;
+    reviews.configure(false);
     baseEpoch++;
     localPoints = [];
     flightEntities = [];
@@ -1166,7 +1172,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     visible = Boolean(nextVisible);
     root.hidden = !visible;
     eta.sync();
-    if (!visible) closeTerrain();
+    if (!visible) { reviews.dismiss(); closeTerrain(); }
     if (visible) {
       if (collapseLayers) setMode('fused');
       stage.classList.add('layers-collapsed');

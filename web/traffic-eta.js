@@ -54,13 +54,14 @@ function observation(data, now) {
 
 // Replacing the route or view invalidates the pending response too. No map
 // refresh, tracking update or timer may request a paid estimate.
-export function trafficEta({panel, api, context, availability, draw}) {
+export function trafficEta({panel, api, context, availability, draw, reviews}) {
   const row = panel.querySelector('[data-eta=row]');
   const button = panel.querySelector('[data-route=eta]');
   const label = panel.querySelector('[data-eta=label]');
   const detail = panel.querySelector('[data-eta=detail]');
   let route, pending, timer;
   function clear() {
+    reviews?.bind(null);
     pending?.abort();
     pending = null;
     clearTimeout(timer);
@@ -90,7 +91,7 @@ export function trafficEta({panel, api, context, availability, draw}) {
     detail.textContent = '正在核对 Google Maps 路况与 Foundry 估时…';
     try {
       const data = await api('/api/events/' + encodeURIComponent(eventId) + '/traffic-eta', {
-        method: 'POST', cache: 'no-store', signal: AbortSignal.any([request.signal, AbortSignal.timeout(16000)]),
+        method: 'POST', cache: 'no-store', signal: AbortSignal.any([request.signal, AbortSignal.timeout(45000)]),
         body: JSON.stringify(route),
       });
       if (request !== pending) return;
@@ -101,6 +102,11 @@ export function trafficEta({panel, api, context, availability, draw}) {
       const result = observation(data, Date.now());
       label.textContent = result.label;
       detail.textContent = result.detail;
+      if (data.needsReview && data.reviewStatus === 'unconfirmed') {
+        detail.textContent += ' · 复核事项写入未确认，请刷新复核列表核对。';
+      } else if (data.needsReview && data.reviewStatus === 'pending' && data.reviewId) {
+        reviews?.bind(data.reviewId);
+      }
       row.classList.toggle('review', data.needsReview);
       button.textContent = '更新路况';
       draw(result.line);
@@ -111,6 +117,10 @@ export function trafficEta({panel, api, context, availability, draw}) {
     } catch (error) {
       if (request !== pending) return;
       clear();
+      if (error.name === 'TimeoutError' || error.status === 504) {
+        detail.textContent = '查询超时，可能已计费。请先查看路况复核列表，避免重复查询。';
+        return;
+      }
       detail.textContent = error.status === 429 ? '已达查询限额，请稍后再试。' : '未核实动态 ETA，仍可查看 OSRM 静态路线。';
     } finally {
       if (request === pending) {

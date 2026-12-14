@@ -39,7 +39,7 @@ async function api(path, options = {}) {
   if (response.status === 204) return null;
   let data;
   try { data = await response.json(); }
-  catch { throw new Error(`服务返回异常（HTTP ${response.status}）`); }
+  catch { throw Object.assign(new Error(`服务返回异常（HTTP ${response.status}）`), {status:response.status}); }
   if (!response.ok) {
     const error = new Error(errorMessage(data.detail || data.error || `请求未完成（HTTP ${response.status}）`));
     error.status = response.status;

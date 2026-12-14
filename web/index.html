@@ -177,6 +177,7 @@
                 <button class="tactical-btn" type="button" data-view="tactical" id="map-expand">全屏 ↗</button>
                 <button type="button" class="tactical-btn" id="tactical-refresh">同步</button>
                 <button type="button" class="tactical-btn" id="tactical-toggle-layers">图层</button>
+                <button type="button" class="tactical-btn" id="map-reviews" aria-haspopup="dialog" hidden>路况复核</button>
 
               </div>
             </div>
@@ -201,9 +202,36 @@
               <output aria-live="polite"></output><small></small>
               <div class="traffic-eta" data-eta="row" hidden>
                 <button type="button" class="tactical-btn" data-route="eta" hidden>路况 ETA</button>
-                <div role="status" aria-live="polite"><strong data-eta="label"></strong><span data-eta="detail"></span></div>
+                <div role="status" aria-live="polite"><strong data-eta="label"></strong><span data-eta="detail"></span>
+                  <button type="button" class="tactical-btn" data-eta="review" aria-haspopup="dialog" hidden>查看复核事项</button>
+                </div>
               </div>
             </div>
+            <dialog id="traffic-reviews" aria-labelledby="review-title">
+              <header>
+                <h2 id="review-title">本活动 · 路况复核</h2>
+                <button type="button" class="tactical-btn" data-review="refresh">刷新</button>
+                <button type="button" class="tactical-btn" data-review="dismiss" aria-label="返回地图">×</button>
+              </header>
+              <p data-review="status" role="status"></p>
+              <div data-review="body" hidden>
+                <label>未结事项 · 香港时间<select data-review="items"></select></label>
+                <div class="review-details" data-review="details">
+                  <span data-review="validity"></span>
+                  <button type="button" class="tactical-btn" data-review="ack">确认收到</button>
+                  <button type="button" class="tactical-btn" data-review="close" hidden>办结事项</button>
+                </div>
+                <section data-review="planning">
+                  <label>备选支援联系人<select data-review="members"></select></label>
+                  <button type="button" class="tactical-btn" data-review="compare">生成两份方案草稿</button>
+                  <div data-review="options" hidden>
+                    <article><strong>A · 核对备选路线</strong><p data-review="route"></p><small data-review="route-id"></small></article>
+                    <article><strong>B · 核实人员支援</strong><p data-review="staff"></p><small data-review="staff-id"></small></article>
+                  </div>
+                </section>
+              </div>
+              <p class="review-note">确认收到、生成草稿或办结仅更新复核记录，不会批准方案、通知人员或调整任务。</p>
+            </dialog>
             <div class="tactical-stage" id="tactical-stage">
               <div class="tactical-canvas-wrap">
                 <div id="google-ground" hidden></div><div class="tactical-map-canvas" id="tactical-map-canvas"></div>
