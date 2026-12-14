@@ -115,7 +115,13 @@ internal class NearbyPanel(
         val missing = requested.filter {
             activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isNotEmpty()) activity.requestPermissions(missing.toTypedArray(), RADIO_PERMISSION)
+        if (missing.isNotEmpty()) requestRadioPermissions(missing)
+    }
+
+    private fun requestRadioPermissions(missing: List<String>) {
+        val permissions = if (Manifest.permission.ACCESS_FINE_LOCATION in missing)
+            missing + Manifest.permission.ACCESS_COARSE_LOCATION else missing
+        activity.requestPermissions(permissions.distinct().toTypedArray(), RADIO_PERMISSION)
     }
 
     override fun startHold(feedback: TextView) {
@@ -129,7 +135,7 @@ internal class NearbyPanel(
         if (activity.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) &&
             activity.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED
         ) {
-            activity.requestPermissions(arrayOf(permission), RADIO_PERMISSION)
+            requestRadioPermissions(listOf(permission))
             return
         }
         if (hasMicrophone()) beginRecording(active, feedback)

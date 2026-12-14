@@ -550,6 +550,7 @@ internal class AndroidBleL2capDriver(
     }
 
     override fun isAvailable(): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
         val bt = adapter ?: return false
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return false
         val granted = if (Build.VERSION.SDK_INT >= 31) {
@@ -565,6 +566,7 @@ internal class AndroidBleL2capDriver(
     }
 
     override fun start(events: BleL2capDriver.Events): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
         val bt = adapter ?: return false
         val advertiser = bt.bluetoothLeAdvertiser ?: return false
         val scanner = bt.bluetoothLeScanner ?: return false
@@ -617,6 +619,7 @@ internal class AndroidBleL2capDriver(
     }
 
     override fun connect(peerId: String, psm: Int, handle: Any?, events: BleL2capDriver.Events): Closeable? {
+        if (Build.VERSION.SDK_INT < 29) return null
         val device = handle as? BluetoothDevice ?: return null
         val socket: BluetoothSocket = runCatching { device.createInsecureL2capChannel(psm) }.getOrNull() ?: return null
         io.execute {
