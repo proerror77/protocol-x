@@ -199,6 +199,10 @@
               </div>
               <select aria-label="切换路线" hidden></select>
               <output aria-live="polite"></output><small></small>
+              <div class="traffic-eta" data-eta="row" hidden>
+                <button type="button" class="tactical-btn" data-route="eta" hidden>路况 ETA</button>
+                <div role="status" aria-live="polite"><strong data-eta="label"></strong><span data-eta="detail"></span></div>
+              </div>
             </div>
             <div class="tactical-stage" id="tactical-stage">
               <div class="tactical-canvas-wrap">

@@ -1,3 +1,4 @@
+import { trafficEta } from './traffic-eta.js';
 import { googleGround } from './google-ground.js';
 import { routePlanner } from './route-planner.js';
 import { taskLocations } from './live.js?v=flights-map-1';
@@ -249,8 +250,31 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   const customLayers = new Map();
   let routeGroup;
   const routePanel = root.querySelector('#route-panel');
-  const planner = routePlanner({
+  let trafficLine, googleReady = false;
+  const eta = trafficEta({
     panel: routePanel, api, context,
+    availability() {
+      if (!visible || document.hidden) return '返回地图后可查询路况。';
+      if (terrainRequest || mode !== 'fused') return '请切换到二维融合地图查询路况。';
+      if (!config?.googleBrowserKey) return '请在已启用 Google Maps 的 TOC 正式域名查询路况。';
+      if (!config.trafficRouting) return '此活动尚未启用路况估时，请联系管理员。';
+      return googleReady ? '' : '请选择 Google 街道或卫星混合底图查询路况。';
+    },
+    draw(line) {
+      trafficLine?.remove();
+      trafficLine = null;
+      if (!map) return;
+      if (line) {
+        trafficLine = window.L.polyline(line, {
+          weight: 5, color: '#f16b19', dashArray: '12 5', interactive: false,
+        }).addTo(map);
+      }
+      map.invalidateSize({pan:false});
+    },
+  });
+  document.addEventListener('visibilitychange', eta.sync);
+  const planner = routePlanner({
+    panel: routePanel, api, context, eta,
     change() {
       field('route').setAttribute('aria-pressed',String(!routePanel.hidden));
       routeGroup?.clearLayers();
@@ -369,6 +393,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   async function setBasemap(key,remember=false) {
     if(!map||!Object.hasOwn(BASEMAPS,key)||!available(key))return;
     const token=++baseEpoch;
+    googleReady=false;
+    eta.sync();
     activeBasemapKey=key;
     setToast('');
     canvas.classList.toggle('atlas-view',key==='atlas');
@@ -396,6 +422,8 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
       activeTileLayer.addTo(map);
       if(overlayUrl)activeTileOverlay=window.L.tileLayer(overlayUrl,{maxZoom:cfg.maxZoom,opacity:.85}).addTo(map);
     }
+    googleReady=Boolean(cfg.type);
+    eta.sync();
     if(remember)try{localStorage.setItem('toc-base-v2',key);}catch{}
     showBaseStatus();
     field('base-status').classList.add('fresh');
@@ -849,6 +877,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     if (restore && terrain) view = terrain.view();
     terrainRequest.abort();
     terrainRequest = terrain = null;
+    eta.sync();
     showBaseStatus();
     terrainHost.hidden = true;
     root.classList.remove('terrain-enabled');
@@ -863,6 +892,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
     if (dropMode) dropPointBtn.click();
     const request = new AbortController();
     terrainRequest = request;
+    eta.sync();
     showBaseStatus();
     terrainHost.hidden = false;
     terrainHost.textContent = '正在加载三维地形…';
@@ -895,6 +925,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   function setMode(nextMode) {
     if (nextMode === 'ots') closeTerrain();
     mode = nextMode;
+    eta.sync();
     showBaseStatus();
     modeButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.tacticalMode === mode));
     const showOts = mode === 'ots';
@@ -1134,6 +1165,7 @@ export function createTacticalMap({ api, context, showSuccess, showError }) {
   function setVisible(nextVisible, { collapseLayers = false } = {}) {
     visible = Boolean(nextVisible);
     root.hidden = !visible;
+    eta.sync();
     if (!visible) closeTerrain();
     if (visible) {
       if (collapseLayers) setMode('fused');
