@@ -1,3 +1,4 @@
+import {fieldResources,credentialLabel} from './field-resources.js';
 // Route provenance is scoped to the current event, task and both backend revisions.
 // Only an explicit two-point map pick can produce a first-binding request.
 const roles={driver:'司机',staff:'工作人员',dispatcher:'调度员',greeter:'接机员',steward:'服务员'};
@@ -39,7 +40,13 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
   const canPick=()=>active() && config.canPlan && config.canBindSites===true && row.canBind===true &&
     !row.origin && !row.destination;
   const base=()=>'/api/events/'+encodeURIComponent(event)+'/transfers/'+encodeURIComponent(selection)+'/context';
+  const resources=fieldResources({root,api,refresh:()=>load(false,true),scope:()=>{
+    if(!dialog.open || !allowed() || !config?.fieldSources || confirming || !row ||
+       current()?.version!==row.opsVersion || selected()!==selection || Date.now()-checked>=30000)return null;
+    return {row,path:base(),evidence:planner.evidence?.(row),canReview:active() && !row.nonPassenger};
+  }});
   function discard() {
+    resources.reset();
     pending?.abort();
     pending=null;
     row=confirming=null;
@@ -66,6 +73,7 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
     return pts && validPoint(pts.origin) && validPoint(pts.destination)?pts:null;
   }
   function routeChanged() {
+    resources.update();
     const link=planner.transfer;
     el('banner').hidden=!link;
     el('caption').textContent=link?link.title+' · '+({pick:'核实地图起终点后再绑定',position:'从现场位置出发',
@@ -78,6 +86,7 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
     }
   }
   function controls() {
+    resources.update();
     const busy=Boolean(pending);
     list.disabled=el('refresh').disabled=busy;
     const p=validPosition(row);
@@ -87,17 +96,21 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
     el('pick').hidden=!canPick()||Boolean(confirming);
     el('pick').disabled=busy;
     el('bind').disabled=busy||!confirming||!el('confirm').checked||!binding();
-    if(row)el('position').textContent=p?(p.subject==='person'?'负责人':'车辆')+' · '+coords(p)+
+    if(row && config?.fieldSources)el('credential').textContent=credentialLabel(row.qualifiedUntil);
+    const source={protocol_x:'Protocol X',atak:'ATAK',foundry:'Foundry'}[p?.source] || 'Foundry';
+    if(row)el('position').textContent=p?(p.subject==='person'?'负责人':'车辆')+' · '+source+' · '+coords(p)+
       ' · '+hk.format(Date.parse(p.observedAt))+' 观测 · '+hk.format(Date.parse(p.staleAt))+' 到期':
       row.position?'定位已过期或无法核实':'暂无有效定位';
   }
   function render() {
     const {driver,vehicle}=row;
+    el('credential-key').hidden=el('credential').hidden=!config.fieldSources;
+    const use=vehicle && config.fieldSources ? (row.vehicleBusy===true?' · 另有占用':row.vehicleBusy===false?' · 未见其他占用':' · 占用未知') : '';
     el('body').hidden=false;
     el('person').textContent=driver?driver.callsign+' · '+(roles[driver.role]||'角色未知')+
-      (driver.suspended?' · 已停用':driver.role!=='driver'?' · 司机资格待核实':''):'未核实';
+      (driver.suspended?' · 已停用':!config.fieldSources && driver.role!=='driver'?' · 司机资格待核实':''):'未核实';
     el('vehicle').textContent=(vehicle?vehicle.callsign+' · '+(vehicles[vehicle.readiness]||'状态未知')+
-      ' · '+vehicle.seats+' 座':'未分配车辆')+' · '+row.passengers+' 位乘客';
+      ' · '+vehicle.seats+' 座':'未分配车辆')+use+(row.nonPassenger?' · 现场任务（不载客）':' · '+row.passengers+' 位乘客');
     el('reference').textContent=(row.meetingName||'集合点未知')+' → '+(row.hotelName||'酒店未知')+'（仅名称）';
     el('sites').textContent=endpoints()?coords(row.origin)+' → '+coords(row.destination):'起终点尚未完整核实';
     el('gaps').textContent=row.gaps.join(' · ');
@@ -189,6 +202,7 @@ export function transferContext({root,api,context,planner,selectTask,focus,prepa
   }
   dialog.onclose=()=>{
     if(dialog.open)return;
+    resources.reset();
     confirming=null;
     el('confirm').checked=false;
     el('confirmation').hidden=true;

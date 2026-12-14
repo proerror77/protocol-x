@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .bindings import can_read_task, event_and_definition, resolve
 from .models import StrictModel
+from . import field_sources, resource_options
 from .travel_actions import HongKongPoint
 
 BASE = "/api/events/{event_id}/transfers/{transfer_id}/context"
@@ -77,7 +78,8 @@ class Context(Projection):
     transferId: str
     revision: int = Field(ge=1)
     dispatchState: Literal["assigned", "acknowledged", "declined", "completed", "cancelled"]
-    passengers: int = Field(ge=1)
+    passengers: int = Field(ge=0)
+    nonPassenger: bool = False
     driver: Driver | None
     vehicle: Vehicle | None
     origin: Site | None
@@ -134,6 +136,8 @@ class TransferContext:
                           input={"eventId": self.event_id, "transferId": self.transfer_id})
         item = Context.model_validate(data)
         _require(item.eventId == self.event_id and item.transferId == self.transfer_id)
+        _require((item.passengers == 0) == item.nonPassenger)
+        _require(not item.nonPassenger or item.dispatchState == "declined" and not item.vehicle)
         conflicts = []
         for label, value, expected in (
             ("负责人", item.driver.id if item.driver else None, local["owner"]),
@@ -231,9 +235,12 @@ def register(app, settings, store, definitions, identity):
         return dict(version=row["version"], owner=props[fields["owner"]], vehicle=props[fields["resource"]] or None,
                     state=props[fields["status"]], passengers=props[fields["required_capacity"]])
 
-    def run(scoped, body=None):
+    def run(scoped, body=None, options=None):
         context, user = scoped
         allow = binding_enabled(settings, context.bridge)
+        sources = field_sources.enabled(settings, context.bridge)
+        if options and not sources:
+            raise HTTPException(503, "现场资源核实尚未启用")
         if body is not None and not allow:
             raise HTTPException(403, "站点绑定尚未启用")
         try:
@@ -248,6 +255,10 @@ def register(app, settings, store, definitions, identity):
                     yield
 
             result = context.read(local, allow) if body is None else context.bind(local, body, finalize)
+            if options:
+                result = resource_options.recommend(context, store, app.state.field, result, options, user)
+            elif sources:
+                result = resource_options.enrich(context, store, app.state.field, result)
             with store.connect() as conn:
                 _require(snapshot(conn, context, user) == local)
             return result
@@ -261,3 +272,8 @@ def register(app, settings, store, definitions, identity):
     @app.post(BASE+"/bind")
     def bind(body: Bind, scoped=Depends(scope)):
         return run(scoped, body)
+
+
+    @app.post(BASE+"/options")
+    def options(body: resource_options.Options, scoped=Depends(scope)):
+        return run(scoped, options=body)

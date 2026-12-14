@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import secrets
 from threading import Lock
 from time import monotonic
 from urllib.error import HTTPError
@@ -190,3 +191,40 @@ def query(event_id, body, settings, bridge):
             # Do not relay auth failures, gateway internals or credentials to the browser.
             raise HTTPException(503, "Foundry 未确认当前路线与时效，请重新查询") from None
         return {**{k: result[k] for k in expected}, "distanceMeters": distance, "encodedPolyline": polyline}
+
+
+# Process-local, short-lived references. Never persist the provider's route or coordinates.
+_receipts = {}
+_receipt_lock = Lock()
+
+
+def _binding(event, user, origin, destination):
+    fields = [event,user["actor"],user.get("device"), *(
+        [float(p["latitude"]),float(p["longitude"])] for p in (origin,destination))]
+    return sha256(json.dumps(fields,separators=(",",":")).encode()).digest()
+
+
+def remember(eta, event, user, body):
+    binding = _binding(event,user,body.origin.model_dump(),body.destination.model_dump())
+    token = secrets.token_urlsafe(32)
+    timing = {k:eta[k] for k in ("etaAt","delaySeconds","expiresAt")}
+    with _receipt_lock:
+        now = datetime.now(timezone.utc)
+        expired = [k for k,(_,t) in _receipts.items() if datetime.fromisoformat(t["expiresAt"]) <= now]
+        for k in expired:
+            _receipts.pop(k)
+        if len(_receipts) >= 128:
+            _receipts.pop(next(iter(_receipts)))
+        _receipts[token] = (binding, timing)
+    return dict(eta,etaEvidence=token)
+
+
+def recall(token, event, user, origin, destination):
+    if not token:
+        return None
+    with _receipt_lock:
+        entry = _receipts.get(token)
+    if entry and entry[0] == _binding(event,user,origin,destination):
+        if datetime.now(timezone.utc) < datetime.fromisoformat(entry[1]["expiresAt"]):
+            return dict(entry[1])
+    raise HTTPException(409,"路况证据过期或与当前路线不符")
