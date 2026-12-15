@@ -75,7 +75,7 @@ docker compose -p golf-ops-tak-local --env-file "$lab/pilot.env" \
 
 本项目的公网试点使用阿里云中国香港（`cn-hongkong`）的 `opentak-hk`。这台 VPC ECS 是 `ecs.e-c1m2.large`，配置为 2 vCPU、4 GiB 内存和 40 GiB 系统盘，运行 Ubuntu 24.04。OpenTAKServer、LiveKit 和 Ops 已在这台机器运行，三个服务的本机健康检查通过。
 
-手机 App 使用 `https://47.238.64.250:9443`，同一入口的 `/rtc` 提供 WSS。ECS 安全组放行 TCP 9443、TCP 7881 和 UDP 7882。LiveKit 公告 `47.238.64.250`，Ops :8000、LiveKit :7880 和信令鉴权 :7890 绑定回环地址。现有 443 管理入口继续按运维来源访问。 [LiveKit 媒体端口](https://docs.livekit.io/transport/self-hosting/ports-firewall/)
+手机 App 使用 `https://47.242.62.124:9443`，同一入口的 `/rtc` 提供 WSS。ECS 安全组放行 TCP 9443、TCP 7881 和 UDP 7882。LiveKit 公告 `47.242.62.124`，Ops :8000、LiveKit :7880 和信令鉴权 :7890 绑定回环地址。现有 443 管理入口继续按运维来源访问。 [LiveKit 媒体端口](https://docs.livekit.io/transport/self-hosting/ports-firewall/)
 
 `golf-public-acme.conf` 在 TCP 80 只提供 ACME HTTP-01 路径。Certbot 的 `golf-pilot-hk` 证书覆盖该 IP，`golf-pilot-cert-renew.timer` 每天检查两次。续签成功后重载 Nginx。手机使用系统 CA 直接验证。 [Let's Encrypt IP 证书](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)
 

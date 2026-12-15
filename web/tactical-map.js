@@ -1,8 +1,8 @@
-import { transferContext } from './transfer-context.js';
+import { transferContext } from './transfer-context.js?v=field-sync-1';
 import { trafficReviews } from './traffic-review.js';
-import { trafficEta } from './traffic-eta.js';
+import { trafficEta } from './traffic-eta.js?v=field-sync-1';
 import { googleGround } from './google-ground.js';
-import { routePlanner } from './route-planner.js';
+import { routePlanner } from './route-planner.js?v=field-sync-1';
 import { taskLocations } from './live.js?v=flights-map-1';
 
 const DEFAULT_CENTER = [22.342, 114.104];

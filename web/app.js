@@ -1,9 +1,9 @@
 import { createFlightBoard, hasHongKongArrivals } from './flights.js?v=reception-1';
 import { createArrivalDesk } from './arrival-desk.js?v=reception-runtime-1';
 import { createPickupDesk } from './pickup.js?v=reception-1';
-import { taskDeliveryLabel, taskSyncLabel } from './transfer-context.js';
-import { createTacticalMap } from './tactical-map.js?v=terrain-1';
-import { createVideoWall } from './video-wall.js?v=vid-2';
+import { taskDeliveryLabel, taskSyncLabel } from './transfer-context.js?v=field-sync-1';
+import { createTacticalMap } from './tactical-map.js?v=field-sync-1';
+import { createVideoWall } from './video-wall.js?v=field-sync-1';
 import { createAgentConsole } from './agent-console.js?v=review-2';
 import { mapEnabled, taskLocations, updateLive } from './live.js?v=flights-map-1';
 

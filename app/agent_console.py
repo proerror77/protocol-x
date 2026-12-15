@@ -268,6 +268,7 @@ def register_agent_console(app, identity, store, definitions, settings, foundry_
     @app.get("/api/events/{event_id}/livekit/video-channels")
     def livekit_video_channels(event_id: str, user=Depends(identity)):
         media = settings.media
+        rtc_url = media.client_url if media else os.getenv("OPS_LIVEKIT_PUBLIC_URL", "wss://47.242.62.124:9443/rtc")
         video_enabled = bool(settings.video_enabled and media is not None and media.event_id == event_id)
         channels = []
         if video_enabled:
@@ -290,10 +291,10 @@ def register_agent_console(app, identity, store, definitions, settings, foundry_
                     "name": f"工作频道 · {row['name']}（现场相机回传）",
                     "room": f"px-{row['id']}-video",
                     "join_path": f"/api/field/events/{event_id}/channels/{row['id']}/video/join",
-                    "livekit_url": media.client_url if media else "wss://47.238.64.250:9443/rtc",
+                    "livekit_url": rtc_url,
                 })
         return {
             "enabled": video_enabled,
-            "default_rtc_url": (media.client_url if media else os.getenv("OPS_LIVEKIT_PUBLIC_URL", "wss://47.238.64.250:9443/rtc")),
+            "default_rtc_url": rtc_url,
             "channels": channels,
         }

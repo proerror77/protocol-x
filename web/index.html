@@ -18,10 +18,10 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.min.js" crossorigin=""></script>
-  <script type="module" src="/static/app.js?v=terrain-1"></script>
+  <script type="module" src="/static/app.js?v=field-sync-1"></script>
   <link rel="stylesheet" href="/static/command.css">
   <link rel="stylesheet" href="/static/terrain.css">
-  <link rel="stylesheet" href="/static/map-desk.css">
+  <link rel="stylesheet" href="/static/map-desk.css?v=field-sync-1">
 </head>
 <body>
   <div class="demo-bar"><span class="demo-dot"></span><span id="environment-label">合成演练业务数据</span></div>
@@ -109,7 +109,7 @@
             <div><span class="flight-code">HKG / ARRIVALS</span><h2 id="flight-heading">香港客运到港</h2><small id="flight-date"></small></div>
             <div class="flight-links">
               <a href="https://www.hongkongairport.com/en/flights/arrivals/passenger.page" target="_blank" rel="noopener">机场官方看板 ↗</a>
-              <a href="https://47.238.64.250/dashboard" id="flight-tak-admin" target="_blank" rel="noopener">香港 TAK 管理台 ↗</a>
+              <a href="https://47.242.62.124/dashboard" id="flight-tak-admin" target="_blank" rel="noopener">香港 TAK 管理台 ↗</a>
             </div>
           </div>
           <div class="flight-tools">
@@ -146,7 +146,7 @@
               <div class="live-map-meta">
                 <span id="native-tak-status" role="status">正在加载地图</span>
                 <span id="tak-location-status">等待位置连接</span>
-                <a href="https://47.238.64.250/map" target="_blank" rel="noopener">单独打开地图 ↗</a>
+                <a href="https://47.242.62.124/map" target="_blank" rel="noopener">单独打开地图 ↗</a>
               </div>
             </div>
             <div id="tak-focus-feedback" class="tak-focus-feedback" role="status"></div>
@@ -345,7 +345,7 @@
                 <button type="button" class="tactical-btn" id="tactical-import-layer" title="支持 GeoJSON / KML / GPX / CSV，可多选">导入图层</button>
                 <input type="file" id="tactical-layer-file" accept=".geojson,.json,.kml,.gpx,.csv" multiple hidden>
                 <button type="button" class="tactical-btn" id="tactical-add-xyz" title="挂载外部 XYZ 在线瓦片源">+ 瓦片源</button>
-                <a class="tactical-btn" id="tactical-ots-open" href="https://47.238.64.250/map" target="_blank" rel="noopener">香港 OTS ↗</a></div><div class="tactical-layer-list" id="tactical-custom-layers"></div>
+                <a class="tactical-btn" id="tactical-ots-open" href="https://47.242.62.124/map" target="_blank" rel="noopener">香港 OTS ↗</a></div><div class="tactical-layer-list" id="tactical-custom-layers"></div>
                 </div>
                 <div class="tactical-section">
                   <div class="tactical-section-head"><h3>地图对象</h3></div>
@@ -381,7 +381,7 @@
             <section class="panel communication-panel" data-panel="communication"><div class="panel-header"><div><h2>团队通联</h2></div><span class="outline-tag">实时留痕</span></div><div id="message-list" class="message-list" aria-label="团队消息"></div><form id="message-form" class="message-composer"><div class="composer-context"><label for="subject-select">关联任务</label><select id="subject-select"><option value="">未关联</option></select></div><textarea id="message-text" rows="2" maxlength="2000" placeholder="输入现场指令或事实汇报…" aria-label="汇报内容" required></textarea><div class="composer-bottom"><button type="button" id="fill-sample" class="text-button">填入演练汇报</button><button type="submit" class="button button-primary" id="send-message">发送 <span>↑</span></button></div><p class="input-note">汇报保存为可追溯证据，不自动触发调度。</p></form></section>
             <section class="panel actions-panel" data-panel="actions"><div class="panel-header"><div><h2>待确认行动</h2></div><span class="amber-tag">规则建议</span></div><p class="panel-explanation">确认后执行，保留来源证据并校验版本与资源。</p><div id="proposal-list" class="proposal-list"></div></section>
             <section class="panel receipts-panel" data-panel="receipts"><div class="panel-header"><div><h2>系统执行回执</h2></div><span class="outline-tag">可追溯</span></div><div id="receipt-list" class="receipt-list"></div></section>
-            <section class="panel integrations-panel" data-panel="integrations"><div class="panel-header"><div><h2>中台接入状态</h2></div></div><div id="integration-list" class="integration-list"></div><p class="input-note integration-note">香港节点：47.238.64.250（OTS :443/:8089/:8443 · LiveKit :9443）</p></section>
+            <section class="panel integrations-panel" data-panel="integrations"><div class="panel-header"><div><h2>中台接入状态</h2></div></div><div id="integration-list" class="integration-list"></div><p class="input-note integration-note">香港节点：47.242.62.124（OTS :443/:8089/:8443 · LiveKit :9443）</p></section>
           </div>
         </div>
         <footer class="workspace-footer"><div><span class="footer-dot"></span><span id="ontology-context">正在加载 Ontology Binding…</span></div><span>系统回执与现场确认分开记录</span></footer>
@@ -517,7 +517,7 @@
       </select>
       <div id="video-add-url-wrap">
         <label for="video-add-url">视频流地址</label>
-        <input id="video-add-url" type="url" placeholder="https://47.238.64.250:8889/cam1/">
+        <input id="video-add-url" type="url" placeholder="https://47.242.62.124:8889/cam1/">
       </div>
       <div class="arrival-form-grid">
         <label>机位纬度（可选，联动地图）<input id="video-add-lat" type="number" step="0.00001" placeholder="22.49750"></label>
