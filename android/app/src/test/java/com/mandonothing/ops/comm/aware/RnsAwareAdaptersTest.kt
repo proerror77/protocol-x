@@ -21,6 +21,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -183,6 +184,34 @@ class RnsAwareAdaptersTest {
         }
 
         override fun close() = stop()
+    }
+
+    @Test
+    fun closeShutsDownOnlyOwnedRadioExecutors() {
+        val borrowedIo = Executors.newCachedThreadPool()
+        val borrowedTimer = Executors.newSingleThreadScheduledExecutor()
+        try {
+            for (borrow in listOf(false, true)) {
+                val bridge = FakeRnsFrameBridge()
+                val wifi = RnsWifiAwareAdapter(
+                    bridge, 1, driver = SimulatedWifiAwareDriver(available = true),
+                    callbackDriver = FakeNetworkDriver(), ioExecutor = borrowedIo.takeIf { borrow },
+                    scheduler = borrowedTimer.takeIf { borrow },
+                )
+                val ble = RnsBleL2capAdapter(
+                    bridge, 1, driver = SimulatedBleDriver(available = true),
+                    ioExecutor = borrowedIo.takeIf { borrow }, scheduler = borrowedTimer.takeIf { borrow },
+                )
+                RnsAwareTransportCoordinator(wifi, ble).use { it.start() }
+                for (pool in listOf(wifi.ioExecutor, wifi.scheduler, ble.ioExecutor, ble.scheduler)) {
+                    assertEquals(!borrow, pool.isShutdown)
+                }
+                assertTrue(bridge.attached.isEmpty())
+            }
+        } finally {
+            borrowedIo.shutdownNow()
+            borrowedTimer.shutdownNow()
+        }
     }
 
     @Test

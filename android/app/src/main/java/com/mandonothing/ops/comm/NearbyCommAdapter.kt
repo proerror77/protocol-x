@@ -11,6 +11,7 @@ import com.mandonothing.ops.comm.network.RnsManagedRoute
 import com.mandonothing.ops.comm.network.RnsNetworkInputs
 import com.mandonothing.ops.comm.network.RnsNetworkManager
 import com.mandonothing.ops.comm.network.RnsTopologyDiagnostics
+import com.mandonothing.ops.comm.network.RnsTopologySnapshot
 import com.mandonothing.ops.comm.rns.LxmfDeliveryStatus
 import com.mandonothing.ops.comm.rns.RnsCredentialLeaseSync
 import com.mandonothing.ops.comm.rns.RnsLocalStore
@@ -18,6 +19,8 @@ import com.mandonothing.ops.comm.rns.RnsLxmfTransportAdapter
 import com.mandonothing.ops.comm.rns.RnsResourceTransferManager
 import com.mandonothing.ops.comm.rns.RnsRuntimeConfig
 import com.mandonothing.ops.comm.rns.RnsRuntimeService
+import com.mandonothing.ops.comm.rns.RnsStage
+import com.mandonothing.ops.comm.rns.RnsStartup
 import com.mandonothing.ops.decodeNearbyPhoto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +93,7 @@ internal class DefaultCommGateway(
             launch { RnsRuntimeService.wan.serverReachable.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.awareNetworkState.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.awareDiagnostics.collect { publishNetworkAndMessages() } }
+            launch { RnsRuntimeService.startup.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.snapshot.collect { publishNetworkAndMessages() } }
             launch { topologyDiagnostics.snapshot.collect { publishNetworkAndMessages() } }
             rnsAdapter?.let { rns ->
@@ -144,22 +148,23 @@ internal class DefaultCommGateway(
             publishNetworkAndMessages()
             return
         }
-        if (forceRestart || RnsRuntimeService.activeCoordinator == null) {
+        val runtime = RnsRuntimeService.activeCoordinator
+        val sameTransport = config.sameTransport(RnsRuntimeService.activeIntegration?.radioConfig)
+        val startup = RnsRuntimeService.startup.value
+        if (forceRestart || runtime == null || startup.failure != null || (startup.stage == RnsStage.READY && !sameTransport)) {
             val ifacLease = rnsStore?.loadIfacLease(config.event, config.channel)?.takeIf { it.isLive() }
-            RnsRuntimeService.start(
-                appContext,
-                RnsRuntimeConfig(
-                    accountKey = config.account,
-                    eventId = config.event,
-                    channelId = config.channel,
-                    channelName = config.title,
-                    actorId = config.actor.orEmpty(),
-                    lxmfDisplayName = config.actor,
-                    propagationNodeHashHex = ifacLease?.gatewayDestinationHashHex,
-                    ifac = ifacLease?.toPolicy(),
-                    revokedIdentityHashes = ifacLease?.revokedDeviceHashes.orEmpty().toList(),
-                ),
+            val requested = RnsRuntimeConfig(
+                accountKey = config.account,
+                eventId = config.event,
+                channelId = config.channel,
+                channelName = config.title,
+                actorId = config.actor.orEmpty(),
+                lxmfDisplayName = config.actor,
+                propagationNodeHashHex = ifacLease?.gatewayDestinationHashHex,
+                ifac = ifacLease?.toPolicy(),
+                revokedIdentityHashes = ifacLease?.revokedDeviceHashes.orEmpty().toList(),
             )
+            RnsRuntimeService.start(appContext, requested)
         }
         publishNetworkAndMessages()
     }
@@ -340,11 +345,12 @@ internal class DefaultCommGateway(
         val wifi = state.links[CommTransportKind.WIFI_AWARE]
         val ble = state.links[CommTransportKind.BLE_L2CAP]
         val delivered = if (state.lastDeliveryMs == 0L) "尚无送达回执" else timeFormatter(state.lastDeliveryMs)
-        val topo = topologyDiagnostics.snapshot.value
+        val topo = currentTopology(state)
         val netMgrState = networkManager.state.value
         return buildString {
             val mode = if (RnsRuntimeService.emergencyKeepRadiosOn) "应急全开" else "常规省电"
             appendLine("省电策略  $mode")
+            appendLine("RNS 初始化  ${state.rnsStartupLabel}")
             appendLine("可达组员  ${state.reachablePeerCount}")
             netMgrState.selectedRoute?.let { appendLine("当前路由  ${it.transportKind.displayName}") }
             appendLine("Wi-Fi Aware  ${wifi?.statusLabel ?: "未启用"} · ${wifi?.peerCount ?: 0} 人")
@@ -381,7 +387,11 @@ internal class DefaultCommGateway(
     ) {
         val currentScope = activeScope
         val cred = currentCredential(currentScope)
-        val awareLinks = RnsRuntimeService.awareNetworkState.value.links
+        val startup = if (observeNearby) scopedRnsStartup(
+            currentScope, cred, RnsRuntimeService.activeIntegration?.radioConfig, RnsRuntimeService.startup.value,
+        ) else RnsRuntimeService.startup.value
+        val showRadios = !observeNearby || startup.stage == RnsStage.READY
+        val awareLinks = if (showRadios) RnsRuntimeService.awareNetworkState.value.links else emptyMap()
         val mergedLinks = linkedMapOf<CommTransportKind, CommLinkStatus>()
         mergedLinks[CommTransportKind.WIFI_AWARE] = awareLinks[CommTransportKind.WIFI_AWARE]
             ?: CommLinkStatus(CommTransportKind.WIFI_AWARE, CommReachability.UNAVAILABLE, "未启用")
@@ -407,7 +417,7 @@ internal class DefaultCommGateway(
             )
         }
         val rnsLink = adapters[CommTransportKind.RNS_MESH]?.linkStatus?.value ?: rnsAdapter?.linkStatus?.value
-        if (rnsLink != null && rnsLink.reachability != CommReachability.UNAVAILABLE) {
+        if (showRadios && rnsLink != null && rnsLink.reachability != CommReachability.UNAVAILABLE) {
             mergedLinks[CommTransportKind.RNS_MESH] = topologyDiagnostics.toRnsMeshLinkStatus(rnsLink)
         }
 
@@ -422,7 +432,8 @@ internal class DefaultCommGateway(
             validatedInternet = validatedInternet,
             serverReachable = serverReachable,
             nearbyActive = cred != null && currentScope != null,
-            nearbyVoiceSupported = cred?.voiceEnabled == true && topologyDiagnostics.snapshot.value.reachableDestinations > 0,
+            rnsStartupLabel = startup.label,
+            nearbyVoiceSupported = showRadios && cred?.voiceEnabled == true && topologyDiagnostics.snapshot.value.reachableDestinations > 0,
             nearbyScopeKey = currentScope?.nearbyScopeKey,
             links = mergedLinks,
             bestRoute = CommRouterPolicy.selectBestRoute(mergedLinks, serverReachable),
@@ -430,7 +441,7 @@ internal class DefaultCommGateway(
             lastDeliveryMs = lastDelivery?.createdAtMs ?: 0L,
             lastDeliveryKind = lastDelivery?.route?.deliveredTransport ?: lastDelivery?.route?.attemptedTransport,
         )
-        val topoApplied = topologyDiagnostics.applyToNetworkState(baseNetwork)
+        val topoApplied = if (showRadios) topologyDiagnostics.applyToNetworkState(baseNetwork) else baseNetwork
         evaluateNetworkManager(topoApplied)
         val mergedNetwork = topoApplied.copy(
             bestRoute = networkManager.state.value.selectedRoute?.transportKind ?: topoApplied.bestRoute,
@@ -456,10 +467,14 @@ internal class DefaultCommGateway(
         lastEmittedIds = newIds
     }
 
+    private fun currentTopology(state: CommNetworkState): RnsTopologySnapshot =
+        if (observeNearby && state.rnsStartupLabel != RnsStage.READY.label) RnsTopologySnapshot()
+        else topologyDiagnostics.snapshot.value
+
     private fun evaluateNetworkManager(state: CommNetworkState) {
         val awareDiag = RnsRuntimeService.awareDiagnostics.value
         val rnsStatus = state.links[CommTransportKind.RNS_MESH]
-        val topo = topologyDiagnostics.snapshot.value
+        val topo = currentTopology(state)
         networkManager.evaluate(
             RnsNetworkInputs(
                 hasInternet = state.hasInternet,
@@ -486,4 +501,19 @@ internal class DefaultCommGateway(
         return settings?.read(s.accountKey, s.eventId, s.channelId, s.channelName)
             ?.also { cachedCredential = it }
     }
+}
+
+internal fun scopedRnsStartup(
+    scope: CommScope?,
+    credential: NearbyConfig?,
+    active: NearbyConfig?,
+    startup: RnsStartup,
+): RnsStartup = when {
+    scope == null || scope.channelKind != "group" || scope.nearbyScopeKey.isEmpty() ->
+        RnsStartup(RnsStage.CONFIG, "未选择群组频道")
+    credential == null || !credential.live() || credential.scope != scope.nearbyScopeKey ->
+        RnsStartup(RnsStage.CONFIG, "缺少有效频道凭据")
+    startup.stage == RnsStage.READY && !credential.sameTransport(active) ->
+        RnsStartup(RnsStage.CONFIG, "当前频道尚未初始化")
+    else -> startup
 }

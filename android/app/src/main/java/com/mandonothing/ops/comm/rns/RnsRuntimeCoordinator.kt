@@ -88,7 +88,7 @@ internal class RnsRuntimeCoordinator(
                 destinationHashHex = savedId?.destinationHashHex.orEmpty(),
                 knownPeersCount = mutablePeers.value.size,
                 pendingOutboxCount = store.pendingOutbox(effectiveConfig.accountKey, effectiveConfig.eventId).size,
-                lastError = engine.unavailableReason ?: "RNS native library unavailable",
+                lastError = "原生库不可用",
             )
             return false
         }
@@ -134,7 +134,7 @@ internal class RnsRuntimeCoordinator(
                     destinationHashHex = existing?.destinationHashHex.orEmpty(),
                     knownPeersCount = mutablePeers.value.size,
                     pendingOutboxCount = store.pendingOutbox(effectiveConfig.accountKey, effectiveConfig.eventId).size,
-                    lastError = error.message ?: "RNS node failed to start",
+                    lastError = error.rnsFailureType(),
                 )
                 false
             },

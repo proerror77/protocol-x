@@ -135,8 +135,11 @@ internal class RnsAwareTransportCoordinator(
     override fun close() {
         jobs.forEach { it.cancel() }
         jobs.clear()
-        wifiAwareAdapter.close()
-        bleL2capAdapter.close()
+        try {
+            wifiAwareAdapter.close()
+        } finally {
+            bleL2capAdapter.close()
+        }
         syncSnapshots()
     }
 }
