@@ -43,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class DefaultCommGateway(
     private val context: Context?,
     private val scope: CoroutineScope,
-    observeNearby: Boolean = context != null,
+    private val observeNearby: Boolean = context != null,
 ) : CommGateway {
     private val settings by lazy { context?.let(::NearbySettings) }
     private val rnsStore by lazy { context?.let(::RnsLocalStore) }
@@ -86,6 +86,7 @@ internal class DefaultCommGateway(
 
     private fun observeRnsRuntime() {
         scope.launch {
+            launch { RnsRuntimeService.wan.online.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.awareNetworkState.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.awareDiagnostics.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.snapshot.collect { publishNetworkAndMessages() } }
@@ -358,7 +359,11 @@ internal class DefaultCommGateway(
 
     fun updateServerConnectivity(hasInternet: Boolean, validatedInternet: Boolean, serverReachable: Boolean) {
         val current = mutableNetworkState.value
-        RnsRuntimeService.setWanOnline(hasInternet && validatedInternet && serverReachable)
+        if (observeNearby) {
+            val wan = RnsRuntimeService.wan
+            wan.report(wan.beginProbe(), hasInternet && validatedInternet && serverReachable)
+            return
+        }
         if (current.hasInternet == hasInternet &&
             current.validatedInternet == validatedInternet &&
             current.serverReachable == serverReachable
@@ -369,9 +374,9 @@ internal class DefaultCommGateway(
     }
 
     private fun publishNetworkAndMessages(
-        hasInternet: Boolean = mutableNetworkState.value.hasInternet,
-        validatedInternet: Boolean = mutableNetworkState.value.validatedInternet,
-        serverReachable: Boolean = mutableNetworkState.value.serverReachable,
+        hasInternet: Boolean = if (observeNearby) RnsRuntimeService.wan.online.value else mutableNetworkState.value.hasInternet,
+        validatedInternet: Boolean = if (observeNearby) hasInternet else mutableNetworkState.value.validatedInternet,
+        serverReachable: Boolean = if (observeNearby) hasInternet else mutableNetworkState.value.serverReachable,
     ) {
         val currentScope = activeScope
         val cred = currentCredential(currentScope)
@@ -469,6 +474,7 @@ internal class DefaultCommGateway(
                 rnsMeshStatus = rnsStatus,
                 topology = topo,
             ),
+            settledWan = observeNearby && state.serverReachable,
         )
     }
 

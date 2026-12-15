@@ -2031,12 +2031,12 @@ class MainActivity : Activity() {
         load?.cancel()
         if ((!automatic || !hasWorkspace) && (workspaceOnline || !hasWorkspace)) showConnectionStatus("正在同步活动…")
         load = scope.launch {
+            val probe = RnsRuntimeService.wan.beginProbe()
             try {
                 val data = connected.workspace(selected)
                 if (eventId != selected || client !== connected) return@launch
                 val recovered = !workspaceOnline
                 workspaceOnline = true
-                commGateway.setServerReachable(true)
                 if (recovered) {
                     channelPosterRetryAt.clear()
                     loadVisibleChannelPosters()
@@ -2102,6 +2102,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
+                RnsRuntimeService.wan.report(probe, true)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -2122,7 +2123,7 @@ class MainActivity : Activity() {
                     if (latest != null && activeEventRemoved(latest, selected)) return@launch
                 }
                 workspaceOnline = false
-                commGateway.setServerReachable(false)
+                RnsRuntimeService.wan.report(probe, false)
                 if (!connected.bound && archiveEnabled)
                     voiceService?.observeCaptionServer(connected, selected, null, null)
                 updateVoice(voiceState, voiceLabel.text.toString())

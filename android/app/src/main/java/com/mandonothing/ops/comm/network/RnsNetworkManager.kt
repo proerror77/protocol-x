@@ -112,8 +112,14 @@ internal class RnsNetworkManager(
     private var dispatchedCount: Long = 0L
     private var deduplicatedSkipCount: Long = 0L
 
+    /** The service has already observed the WAN hold-down before allowing standby. */
+    fun applySettledWan(online: Boolean) = synchronized(lock) {
+        evaluate(lastInputs.copy(hasInternet = online, validatedInternet = online, serverReachable = online),
+            settledWan = online)
+    }
+
     /** Evaluates [inputs] and updates the active route & [CommNetworkState] with hysteresis. */
-    fun evaluate(inputs: RnsNetworkInputs, nowMs: Long = clockMs()): RnsNetworkManagerState {
+    fun evaluate(inputs: RnsNetworkInputs, nowMs: Long = clockMs(), settledWan: Boolean = false): RnsNetworkManagerState {
         synchronized(lock) {
             lastInputs = inputs
             val scores = scoreAllRoutes(inputs)
@@ -145,6 +151,14 @@ internal class RnsNetworkManager(
                     switchDurationMs = (nowMs - lostAt).coerceAtLeast(0L)
                     switchedTo = bestCandidate?.route
                     transitionReason = "incumbent_unavailable"
+                    pendingPromotionRoute = null
+                    incumbentDegradedSinceMs = null
+                }
+
+                // An independently settled WAN takes over before local radios sleep.
+                settledWan && bestCandidate?.route == RnsManagedRoute.WAN_HTTP -> {
+                    switchedTo = bestCandidate.route
+                    transitionReason = "validated_wan_recovery"
                     pendingPromotionRoute = null
                     incumbentDegradedSinceMs = null
                 }

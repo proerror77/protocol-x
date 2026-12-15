@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import com.mandonothing.ops.comm.network.RnsWanHealth
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -59,8 +60,7 @@ class RnsRuntimeService : Service() {
             serviceScope.launch {
                 if (currentNetwork != network) {
                     currentNetwork = network
-                    networkValidated = false
-                    setWanOnline(false)
+                    setNetworkValidated(false)
                 }
             }
         }
@@ -69,8 +69,7 @@ class RnsRuntimeService : Service() {
             serviceScope.launch {
                 if (currentNetwork == network) {
                     currentNetwork = null
-                    networkValidated = false
-                    setWanOnline(false)
+                    setNetworkValidated(false)
                 }
             }
         }
@@ -78,22 +77,28 @@ class RnsRuntimeService : Service() {
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             serviceScope.launch {
                 if (currentNetwork != network) return@launch
-                networkValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                if (!networkValidated) setWanOnline(false)
+                val valid = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (valid != networkValidated) setNetworkValidated(valid)
             }
         }
     }
     private var currentNetwork: Network? = null
     private var watchingNetwork = false
 
+    private var networkValidated = false
+
+    private fun setNetworkValidated(valid: Boolean) {
+        networkValidated = valid
+        wan.networkChanged(serviceScope, valid)
+    }
+
     override fun onCreate() {
         super.onCreate()
         loadPowerMode(applicationContext)
         currentNetwork = connectivity.activeNetwork
         watchingNetwork = runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }.isSuccess
-        networkValidated = watchingNetwork && currentNetwork?.let(connectivity::getNetworkCapabilities)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        if (!networkValidated) setWanOnline(false)
+        setNetworkValidated(watchingNetwork && currentNetwork?.let(connectivity::getNetworkCapabilities)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
         store = RnsLocalStore(applicationContext)
         val engine = engineFactory?.invoke(applicationContext) ?: UniFFIRnsCoreEngine()
         coordinator = RnsRuntimeCoordinator(
@@ -142,7 +147,7 @@ class RnsRuntimeService : Service() {
             if (ok && activeCfg != null) {
                 integrationController.setUiActive(uiActive)
                 integrationController.setEmergencyKeepRadiosOn(emergencyKeepRadiosOn)
-                integrationController.setWanOnline(wanOnline)
+                integrationController.setWanOnline(wan.online.value)
                 runCatching {
                     integrationController.startAndroidRadios(applicationContext, activeCfg, serviceScope)
                 }
@@ -240,8 +245,7 @@ class RnsRuntimeService : Service() {
 
     override fun onDestroy() {
         if (watchingNetwork) runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
-        networkValidated = false
-        wanOnline = false
+        wan.networkChanged(null, false)
         stopRuntime(clearPersistedConfig = false)
         runCatching { integrationController.close() }
         stateForwardJob?.cancel()
@@ -325,12 +329,7 @@ class RnsRuntimeService : Service() {
         internal var pttBridge: RnsPttTransportBridge? = null
             private set
 
-        @Volatile
-        internal var wanOnline: Boolean = false
-            private set
-
-        @Volatile
-        private var networkValidated: Boolean = false
+        internal val wan = RnsWanHealth { activeIntegration?.setWanOnline(it) }
 
         @Volatile
         internal var uiActive: Boolean = false
@@ -358,11 +357,6 @@ class RnsRuntimeService : Service() {
                 .putBoolean(KEY_EMERGENCY_ALWAYS_ON, enabled)
                 .apply()
             activeIntegration?.setEmergencyKeepRadiosOn(enabled)
-        }
-
-        internal fun setWanOnline(online: Boolean) {
-            wanOnline = online && (activeIntegration == null || networkValidated)
-            activeIntegration?.setWanOnline(wanOnline)
         }
 
         internal fun setUiActive(active: Boolean) {
