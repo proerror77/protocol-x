@@ -119,7 +119,7 @@ def build_workflow_definitions(ontology_id: str, event_id: str = DEFAULT_EVENT_I
 
 def build_rule_definitions(
     ontology_id: str,
-    workflow_ids: dict[str, str],
+    workflow_ids: dict[str, str | None],
 ) -> list[dict[str, Any]]:
     """Build the 3 enabled Foundry v0.3.0 `save_rule` payloads."""
     return [
@@ -131,7 +131,7 @@ def build_rule_definitions(
             "workflow": workflow_ids[WORKFLOW_FLIGHT_DELAY],
             "query": {
                 "type": "FlightObservation",
-                "where": {"flightStatus": "delayed"},
+                "where": {"eventId": DEFAULT_EVENT_ID, "flightStatus": "delayed"},
             },
         },
         {
@@ -156,7 +156,7 @@ def build_rule_definitions(
             "workflow": workflow_ids[WORKFLOW_HOTEL_HOLD],
             "query": {
                 "type": "HotelStay",
-                "where": {"confirmed": False},
+                "where": {"eventId": DEFAULT_EVENT_ID, "confirmed": False},
             },
         },
     ]
@@ -168,7 +168,7 @@ class ProvisionError(Exception):
 
 def _rows(body, key):
     if isinstance(body, dict):
-        if body.get("cursor"):
+        if body.get("cursor") or body.get("hasMore"):
             raise ProvisionError("incomplete_" + key)
         body = body.get(key, body.get("items"))
     if not isinstance(body, list) or not all(isinstance(row, dict) for row in body):
@@ -218,6 +218,7 @@ def provision_for_principal(
     host_header: str | None = None,
     timeout_s: float = 15.0,
     dry_run: bool = True,
+    include_owner_wide_sla: bool = False,
     http_call: HttpCallable = _default_http_call,
 ) -> dict[str, Any]:
     """Create missing demo definitions. Never merge, approve or dispatch a Scenario."""
@@ -240,32 +241,69 @@ def provision_for_principal(
             name = row.get("name")
             if not name or not row.get("id") or name in result:
                 raise ProvisionError(key)
-            result[name] = row["id"]
+            result[name] = row
         return result
 
     summary = {key: {"created": [], "existing": []} for key in ("workflows", "rules", "scenarios")}
     summary["errors"] = []
 
+    def check_definitions(key, definitions):
+        # v0.3.0 lists workflow/rule fields at top level alongside runtime metadata.
+        metadata = {"id", "revision", "publication", "lastScan", "error", "_ontology"}
+        for definition in definitions:
+            row = existing[key].get(definition["name"])
+            if not row:
+                continue
+            actual = {k: v for k, v in row.items() if k not in metadata}
+            expected = {k: v for k, v in definition.items() if k not in metadata}
+            if actual != expected or row.get("error"):
+                raise ProvisionError("incompatible_" + key)
+
+    def check_scenario(name, scenario_id, inputs):
+        detail = call(f"/ontology/scenarios/{scenario_id}?ontology=TocOperations")
+        if (not isinstance(detail, dict) or detail.get("id") != scenario_id or detail.get("name") != name
+                or detail.get("state") != "open" or detail.get("conflicts") is not False):
+            raise ProvisionError("incompatible_scenarios")
+        changes = detail.get("objects")
+        if (not isinstance(changes, list) or len(changes) != 1 or not isinstance(changes[0], dict)
+                or changes[0].get("ref") != inputs["transfer"]):
+            raise ProvisionError("incompatible_scenarios")
+        after = changes[0].get("after")
+        field, expected = (("pickupAt", inputs["pickupAt"]) if "pickupAt" in inputs
+                           else ("vehicleId", inputs["vehicle"]["id"]))
+        if (not isinstance(after, dict) or after.get("eventId") != DEFAULT_EVENT_ID
+                or after.get(field) != expected or changes[0].get("editedFields") != [field]):
+            raise ProvisionError("incompatible_scenarios")
+
     def save(key, path, definitions):
         for definition in definitions:
             name = definition["name"]
             if name in existing[key]:
-                summary[key]["existing"].append({"name": name, "id": existing[key][name]})
+                summary[key]["existing"].append({"name": name, "id": existing[key][name]["id"]})
                 continue
             result = call("/ontology/services/" + path, definition)
             if not isinstance(result, dict) or not result.get("id"):
                 raise ProvisionError(path)
-            existing[key][name] = result["id"]
+            existing[key][name] = result
             summary[key]["created"].append({"name": name, "id": result["id"]})
 
     if ontology_id != "TocOperations":
         raise ValueError("Only the TocOperations demo is supported")
+
+    def planned_rules(workflows):
+        # ProcessLog rules have no event filter in Foundry 0.3.0. Object rules do.
+        workflow_ids = {name: workflows.get(name, {}).get("id")
+                        for name in (WORKFLOW_FLIGHT_DELAY, WORKFLOW_HOTEL_HOLD)}
+        return [rule for rule in build_rule_definitions(ontology_id, workflow_ids)
+                if include_owner_wide_sla or rule["name"] != RULE_DRIVER_SLA]
+
     if dry_run:
         return {
             "dry_run": True,
+            "owner_wide_sla": {"name": RULE_DRIVER_SLA, "included": include_owner_wide_sla},
             "workflows": build_workflow_definitions(ontology_id),
-            "rules": build_rule_definitions(ontology_id, {
-                WORKFLOW_FLIGHT_DELAY: "<flight-workflow>", WORKFLOW_HOTEL_HOLD: "<hotel-workflow>",
+            "rules": planned_rules({
+                WORKFLOW_FLIGHT_DELAY: {"id": "<flight-workflow>"}, WORKFLOW_HOTEL_HOLD: {"id": "<hotel-workflow>"},
             }),
             "scenarios": [SCENARIO_PLAN_A, SCENARIO_PLAN_B],
             "errors": [],
@@ -286,11 +324,17 @@ def provision_for_principal(
         if len(rows) != 1:
             raise ProvisionError("demo_transfer")
         plans = _scenario_actions(rows[0])
-        save("workflows", "save_workflow", build_workflow_definitions(ontology_id))
-        save("rules", "save_rule", build_rule_definitions(ontology_id, existing["workflows"]))
+        workflows = build_workflow_definitions(ontology_id)
+        check_definitions("workflows", workflows)
+        check_definitions("rules", planned_rules(existing["workflows"]))
+        for name, (_, _, inputs) in plans.items():
+            if name in existing["scenarios"]:
+                check_scenario(name, existing["scenarios"][name]["id"], inputs)
+        save("workflows", "save_workflow", workflows)
+        save("rules", "save_rule", planned_rules(existing["workflows"]))
         for name, (tag, action, inputs) in plans.items():
             if name in existing["scenarios"]:
-                summary["scenarios"]["existing"].append({"name": name, "id": existing["scenarios"][name]})
+                summary["scenarios"]["existing"].append({"name": name, "id": existing["scenarios"][name]["id"]})
                 continue
             draft = call("/ontology/scenarios", {
                 "ontology": ontology_id, "requestId": f"toc-scen-{tag}-{owner}",
@@ -302,6 +346,7 @@ def provision_for_principal(
                 "ontology": ontology_id, "scenarioId": draft["id"], "action": action,
                 "input": inputs, "requestId": f"toc-scen-{tag}-act-{owner}",
             })
+            check_scenario(name, draft["id"], inputs)
             summary["scenarios"]["created"].append({"name": name, "id": draft["id"], "staged_action": action})
     except ProvisionError as exc:
         summary["errors"].append({"step": str(exc)})
@@ -313,10 +358,14 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="Write missing definitions into the configured HK demo")
     mode.add_argument("--dry-run", action="store_true", help="Print offline plan (default)")
+    parser.add_argument("--include-owner-wide-sla", action="store_true",
+                        help="Include driver SLA notifications for ALL visible events of each owner")
     parser.add_argument("--tokens-env", help="Comma-separated environment variable names, one per principal")
     args = parser.parse_args(argv)
     if not args.apply:
-        print(json.dumps(provision_for_principal(gateway_url="", token=""), ensure_ascii=False, indent=2))
+        print(json.dumps(provision_for_principal(
+            gateway_url="", token="", include_owner_wide_sla=args.include_owner_wide_sla,
+        ), ensure_ascii=False, indent=2))
         return 0
 
     settings = FoundryBridgeSettings.from_env()
@@ -331,6 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     for token in tokens:
         result = provision_for_principal(
             gateway_url=settings.gateway_url, token=token, host_header=settings.host_header, dry_run=False,
+            include_owner_wide_sla=args.include_owner_wide_sla,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         if result["errors"]:
