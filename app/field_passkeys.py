@@ -50,7 +50,8 @@ WEB_PASSKEY_HTML = """<!doctype html>
 <div class="card">
   <h1 id="title">Protocol X Passkey</h1>
   <p id="subtitle">使用设备锁屏或生物识别完成身份验证，验证成功后将自动返回 Protocol X 应用。</p>
-  <div id="status" class="status">准备中…</div>
+  <div id="status" class="status" role="status">准备中…</div>
+  <p id="remaining" role="timer" hidden></p>
   <button id="action" class="primary" type="button">使用 Passkey 验证</button>
   <a id="returnBtn" class="btn primary hidden" href="#">返回 Protocol X</a>
 </div>
@@ -72,6 +73,36 @@ WEB_PASSKEY_HTML = """<!doctype html>
   function setStatus(msg, cls) {
     statusEl.textContent = msg;
     statusEl.className = "status" + (cls ? " " + cls : "");
+  }
+
+  // This clock is only a UX hint. The app verifies the original request and
+  // the server enforces the single-use grant's expiry independently.
+  const remaining = document.getElementById("remaining");
+  const opened = Date.now();
+  const launch = params.get("started_ms");
+  const started = launch === null ? opened : Number(launch);
+  let deadline = state.startsWith("v2_") ? started + 300000 : Infinity;
+  if (state.startsWith("v2_") && (!Number.isSafeInteger(started) || started > opened)) deadline = 0;
+  const pending = new AbortController();
+  let timer;
+
+  function checkTime() {
+    if (deadline === Infinity) return true;
+    if (pending.signal.aborted) return false;
+    const seconds = Math.ceil((deadline - Date.now()) / 1000);
+    if (seconds <= 0) {
+      clearInterval(timer);
+      pending.abort();
+      remaining.hidden = true;
+      actionBtn.disabled = true;
+      returnBtn.classList.add("hidden");
+      returnBtn.removeAttribute("href");
+      setStatus("本次验证已过期。请返回 Protocol X 应用，重新发起 Passkey 验证。", "err");
+      return false;
+    }
+    remaining.hidden = false;
+    remaining.textContent = "请在 " + Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒内返回应用";
+    return true;
   }
 
   function b64uToBuf(str) {
@@ -103,6 +134,7 @@ WEB_PASSKEY_HTML = """<!doctype html>
   }
 
   async function runAuth() {
+    if (!checkTime()) return;
     if (!window.PublicKeyCredential || !navigator.credentials) {
       setStatus("当前浏览器不支持 Passkey，请使用 Chrome 或系统浏览器打开。", "err");
       return;
@@ -122,6 +154,7 @@ WEB_PASSKEY_HTML = """<!doctype html>
       let ceremony;
       if (mode === "register") {
         const start = await postJson("/api/field/passkeys/register/options", { code: invite });
+        if (!checkTime()) return;
         ceremony = start.ceremony;
         const pub = start.options;
         pub.challenge = b64uToBuf(pub.challenge);
@@ -130,7 +163,7 @@ WEB_PASSKEY_HTML = """<!doctype html>
           pub.excludeCredentials = pub.excludeCredentials.map(c => ({ ...c, id: b64uToBuf(c.id) }));
         }
         setStatus("请在系统弹窗中完成指纹 / 锁屏验证…");
-        const cred = await navigator.credentials.create({ publicKey: pub });
+        const cred = await navigator.credentials.create({ publicKey: pub, signal: pending.signal });
         if (!cred) throw new Error("未获取到 Passkey 凭据");
         credentialJson = {
           id: cred.id,
@@ -145,6 +178,7 @@ WEB_PASSKEY_HTML = """<!doctype html>
         };
       } else {
         const start = await postJson("/api/field/passkeys/login/options", {});
+        if (!checkTime()) return;
         ceremony = start.ceremony;
         const pub = start.options;
         pub.challenge = b64uToBuf(pub.challenge);
@@ -152,7 +186,7 @@ WEB_PASSKEY_HTML = """<!doctype html>
           pub.allowCredentials = pub.allowCredentials.map(c => ({ ...c, id: b64uToBuf(c.id) }));
         }
         setStatus("请在系统弹窗中选择 Passkey 并完成验证…");
-        const cred = await navigator.credentials.get({ publicKey: pub });
+        const cred = await navigator.credentials.get({ publicKey: pub, signal: pending.signal });
         if (!cred) throw new Error("未获取到 Passkey 凭据");
         credentialJson = {
           id: cred.id,
@@ -167,14 +201,19 @@ WEB_PASSKEY_HTML = """<!doctype html>
           clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
         };
       }
+      if (!checkTime()) return;
       setStatus("正在完成服务端校验…");
       const verifyBody = { ceremony, credential: credentialJson, handoff_state: state };
       if (mode === "register") verifyBody.invite_code = invite;
+      const submitted = Date.now();
       const verified = await postJson(
         mode === "register" ? "/api/field/passkeys/register/verify" : "/api/field/passkeys/login/verify",
         verifyBody
       );
       if (verified.state !== state || !verified.handoff_code) throw new Error("请返回应用重新登录");
+      // Bound the manual return link by both lifetimes, including network delay.
+      deadline = Math.min(deadline, submitted + 120000);
+      if (!checkTime()) return;
       const callback = "passkey-callback?code=" + encodeURIComponent(verified.handoff_code) +
         "&state=" + encodeURIComponent(state);
       // Older releases have no verifier. Target only the official application for those callbacks.
@@ -186,6 +225,7 @@ WEB_PASSKEY_HTML = """<!doctype html>
       setStatus("验证成功，正在返回 Protocol X…", "ok");
       window.location.replace(callbackUrl);
     } catch (err) {
+      if (!checkTime()) return;
       actionBtn.disabled = false;
       if (err && err.name === "NotAllowedError") {
         setStatus("已取消验证或未找到匹配的 Passkey，点击下方按钮可重试。", "err");
@@ -197,6 +237,12 @@ WEB_PASSKEY_HTML = """<!doctype html>
 
   actionBtn.addEventListener("click", runAuth);
   setStatus("点击下方按钮开始 Passkey 验证。");
+  returnBtn.addEventListener("click", event => {
+    if (!checkTime()) event.preventDefault();
+  });
+  window.addEventListener("pageshow", checkTime);
+  document.addEventListener("visibilitychange", checkTime);
+  if (checkTime()) timer = setInterval(checkTime, 1000);
 })();
 </script>
 </body>

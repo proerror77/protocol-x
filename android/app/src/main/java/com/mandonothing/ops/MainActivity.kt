@@ -852,9 +852,12 @@ class MainActivity : Activity() {
                 MUTED,
             )
             put(login, hint, 8)
-            val passkey = button("使用 Passkey 登录", primary = true).apply {
+            val browserFirst = service != null && FieldPasskey.preferBrowser(service.origin)
+            val passkey = button(if (browserFirst) "在浏览器中使用 Passkey 登录" else "使用 Passkey 登录", primary = true).apply {
                 visibility = View.GONE
-                setOnClickListener { signInWithPasskey() }
+                setOnClickListener {
+                    if (browserFirst && service != null) launchWebPasskeyAuth(service) else signInWithPasskey()
+                }
             }
             val browser = linkButton("在浏览器中使用 Passkey 登录").apply {
                 visibility = View.GONE
@@ -900,8 +903,9 @@ class MainActivity : Activity() {
                     if (login.parent !== content) return@launch
                     val supported = Build.VERSION.SDK_INT >= 28
                     val emailOnly = status.optBoolean("email_enrollment")
-                    passkey.visibility = if (supported && status.optBoolean("enabled")) View.VISIBLE else View.GONE
-                    if (status.optBoolean("enabled") && FieldPasskey.canUseBrowser(service.origin)) {
+                    val enabled = status.optBoolean("enabled")
+                    passkey.visibility = if (enabled && (supported || browserFirst)) View.VISIBLE else View.GONE
+                    if (enabled && !browserFirst && FieldPasskey.canUseBrowser(service.origin)) {
                         browser.visibility = View.VISIBLE
                     }
                     if (emailOnly) {
@@ -917,6 +921,9 @@ class MainActivity : Activity() {
                         manualLink.text = "试点连接"
                         manualLink.setOnClickListener { if (loginJob?.isActive != true) showConnectionForm(legacy = true, advanced = true) }
                         manualLink.visibility = View.VISIBLE
+                    }
+                    if (enabled && FieldPasskey.canUseBrowser(service.origin)) {
+                        hint.append("\n请在打开浏览器后 5 分钟内完成验证并返回应用。")
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -1124,10 +1131,11 @@ class MainActivity : Activity() {
                 put(form, text("服务：${service.origin}", 13, MUTED), 0)
             }
             feedback = liveText()
-            val create = button("创建 Passkey", primary = true)
+            val browserFirst = FieldPasskey.preferBrowser(service.origin)
+            val create = button(if (browserFirst) "在浏览器中创建 Passkey" else "创建 Passkey", primary = true)
             put(form, create, if (service.origin != DEFAULT_ADDRESS) 8 else 0)
             val browser = linkButton("在浏览器中创建 Passkey").apply {
-                visibility = if (FieldPasskey.canUseBrowser(service.origin)) View.VISIBLE else View.GONE
+                visibility = if (!browserFirst && FieldPasskey.canUseBrowser(service.origin)) View.VISIBLE else View.GONE
                 setOnClickListener { launchWebPasskeyAuth(service, token) }
             }
             put(form, browser, 4)
@@ -1138,28 +1146,40 @@ class MainActivity : Activity() {
             put(form, back, 7)
             setLoginBusyControls(listOf(create, browser, back))
             create.setOnClickListener {
+                if (browserFirst) {
+                    launchWebPasskeyAuth(service, token)
+                    return@setOnClickListener
+                }
                 runFieldLogin(service, "正在核对身份…") {
                     check(Build.VERSION.SDK_INT >= 28) { "请使用 Android 9 或更新版本创建 Passkey" }
                     FieldPasskey.signIn(this@MainActivity, service, token)
                 }
             }
-            create.performClick()
+            if (browserFirst) {
+                feedback.text = "请在打开浏览器后 5 分钟内完成验证并返回应用。"
+            } else {
+                create.performClick()
+            }
         }
         return true
     }
 
     private fun launchWebPasskeyAuth(service: OpsClient, invite: String? = null) {
-        if (loginJob?.isActive == true || client != null || !FieldPasskey.canUseBrowser(service.origin)) return
+        if (loginJob?.isActive == true || client != null) return
+        if (!FieldPasskey.canLaunchBrowser(service.origin, configuredServer())) {
+            feedback.text = "请先返回登录页，通过「切换服务器」保存本次使用的服务器地址，再重新发起验证。"
+            return
+        }
         try {
-            FieldPasskey.launchWebAuth(this, invite) { verifier ->
+            FieldPasskey.launchWebAuth(this, invite) { verifier, startedMs ->
                 getPreferences(MODE_PRIVATE).edit()
                     .putString("passkey_verifier", verifier)
-                    .putLong("passkey_started", System.currentTimeMillis()).apply()
+                    .putLong("passkey_started", startedMs).apply()
             }
-            feedback.text = "请在浏览器完成 Passkey 验证后返回。"
+            feedback.text = "请在 5 分钟内完成浏览器验证并返回应用。超时后请重新发起。"
         } catch (_: android.content.ActivityNotFoundException) {
             clearPendingPasskey()
-            feedback.text = "无法打开浏览器，请使用本机 Passkey。"
+            feedback.text = "无法打开浏览器，请安装或启用支持 Passkey 的浏览器后重试。"
         }
     }
 
@@ -1183,11 +1203,23 @@ class MainActivity : Activity() {
             val verifier = prefs.getString("passkey_verifier", null).orEmpty()
             val age = System.currentTimeMillis() - prefs.getLong("passkey_started", 0L)
             val service = runCatching { OpsClient(configuredServer(), "", BuildConfig.DEBUG, "") }.getOrNull()
-            if (service == null || !FieldPasskey.canUseBrowser(service.origin) ||
-                !FieldPasskey.acceptsCallback(code, state, verifier, age)
-            ) {
-                feedback.text = "登录状态无效或已过期，请重新发起 Passkey 登录。"
+            if (service == null || !FieldPasskey.canUseBrowser(service.origin)) {
+                feedback.text = "当前服务器不支持此次验证，请检查服务器设置。"
                 return@launch
+            }
+            when (FieldPasskey.checkCallback(code, state, verifier, age)) {
+                FieldPasskey.Callback.INVALID -> {
+                    // An older browser tab must not consume a newer pending request.
+                    feedback.text = "登录请求不匹配，请使用最新打开的验证页，或重新发起 Passkey 登录。"
+                    return@launch
+                }
+                FieldPasskey.Callback.EXPIRED -> {
+                    clearPendingPasskey()
+                    showConnectionForm()
+                    feedback.text = "已超过 5 分钟，请重新点击 Passkey 登录，并在验证后立即返回应用。"
+                    return@launch
+                }
+                FieldPasskey.Callback.VALID -> Unit
             }
             clearPendingPasskey()
             runFieldLogin(service, "正在完成 Passkey 登录…") {
@@ -1210,16 +1242,26 @@ class MainActivity : Activity() {
             (0 until items.length()).joinToString("、") { items.getString(it) }
         }
         val passkey = preview.optBoolean("passkey_required")
+        val browserFirst = passkey && FieldPasskey.preferBrowser(service.origin)
+        val confirm = when {
+            browserFirst -> "浏览器创建"
+            passkey -> "创建 Passkey"
+            else -> "确认登录"
+        }
         feedback.text = ""
         AlertDialog.Builder(this).setTitle("确认登录人员")
             .setMessage(person.getString("name") + " · " + person.getString("callsign") + "\n" + groups)
             .setNegativeButton("取消", null)
             .apply {
-                if (passkey && FieldPasskey.canUseBrowser(service.origin)) {
+                if (passkey && !browserFirst && FieldPasskey.canUseBrowser(service.origin)) {
                     setNeutralButton("浏览器创建") { _, _ -> launchWebPasskeyAuth(service, invite) }
                 }
             }
-            .setPositiveButton(if (passkey) "创建 Passkey" else "确认登录") { _, _ ->
+            .setPositiveButton(confirm) { _, _ ->
+                if (browserFirst) {
+                    launchWebPasskeyAuth(service, invite)
+                    return@setPositiveButton
+                }
                 runFieldLogin(service, if (passkey) "正在登记 Passkey…" else "正在登录…") {
                     if (passkey) {
                         check(Build.VERSION.SDK_INT >= 28) { "此设备系统版本不支持 Passkey" }
@@ -6214,7 +6256,7 @@ class MainActivity : Activity() {
         private const val CHANNEL_CAMERA_PERMISSION = 4288
         private const val HELP = "request_assistance"
         private const val VIDEO_IDLE_TEXT = "等待现场画面"
-        private const val DEFAULT_ADDRESS = "https://protocolx.mandonothing.com"
+        private const val DEFAULT_ADDRESS = FieldPasskey.DEFAULT_ORIGIN
         private val BACKGROUND = Color.rgb(11, 14, 20)
         private val PANEL = Color.rgb(19, 24, 34)
         private val CHANNEL = Color.rgb(27, 34, 48)

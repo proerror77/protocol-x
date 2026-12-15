@@ -38,26 +38,43 @@ import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentia
 import org.json.JSONObject
 
 internal object FieldPasskey {
+    const val DEFAULT_ORIGIN = "https://protocolx.mandonothing.com"
+    private const val HANDOFF_TIMEOUT_MS = 5 * 60_000L
     private val handoffCode = Regex("[A-Za-z0-9_-]{22,128}")
     private val handoffVerifier = Regex("[A-Za-z0-9_-]{43}")
 
     fun canUseBrowser(origin: String) = origin == "https://${BuildConfig.PASSKEY_HOST}"
 
+    // A manual binding address can differ from the one used when the browser returns.
+    fun canLaunchBrowser(origin: String, configuredServer: String): Boolean =
+        canUseBrowser(origin) && runCatching { OpsClient(configuredServer, "", BuildConfig.DEBUG, "").origin }.getOrNull() == origin
+
+    // The production site's Android association excludes the debug signing certificate.
+    fun preferBrowser(origin: String, debug: Boolean = BuildConfig.DEBUG) =
+        debug && origin == DEFAULT_ORIGIN && canUseBrowser(origin)
+
     fun handoffState(verifier: String) = "v2_" + fingerprint(verifier)
 
-    fun acceptsCallback(code: String?, state: String?, verifier: String, ageMs: Long): Boolean =
-        ageMs in 0L..300_000L && code != null && handoffCode.matches(code) &&
-            handoffVerifier.matches(verifier) && state == handoffState(verifier)
+    enum class Callback { VALID, EXPIRED, INVALID }
 
-    fun launchWebAuth(activity: Activity, invite: String?, saveVerifier: (String) -> Unit) {
+    fun checkCallback(code: String?, state: String?, verifier: String, ageMs: Long): Callback = when {
+        code == null || !handoffCode.matches(code) || !handoffVerifier.matches(verifier) ||
+            state != handoffState(verifier) || ageMs < 0 -> Callback.INVALID
+        ageMs > HANDOFF_TIMEOUT_MS -> Callback.EXPIRED
+        else -> Callback.VALID
+    }
+
+    fun launchWebAuth(activity: Activity, invite: String?, saveVerifier: (String, Long) -> Unit) {
         val verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(
             ByteArray(32).also { SecureRandom().nextBytes(it) },
         )
+        val startedMs = System.currentTimeMillis()
         val uri = Uri.Builder().scheme("https").authority(BuildConfig.PASSKEY_HOST).path("/passkey/auth")
             .appendQueryParameter("mode", if (invite == null) "login" else "register")
             .appendQueryParameter("state", handoffState(verifier))
+            .appendQueryParameter("started_ms", startedMs.toString())
             .fragment(invite).build()
-        saveVerifier(verifier)
+        saveVerifier(verifier, startedMs)
         activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
     }
 

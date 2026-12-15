@@ -19,6 +19,29 @@ import org.junit.Test
 
 class FieldAuthTest {
     @Test
+    fun onlyProductionOriginOnDebugBuildPrefersBrowser() {
+        val production = "https://protocolx.mandonothing.com"
+        val configured = "https://${BuildConfig.PASSKEY_HOST}"
+        assertEquals(configured == production, FieldPasskey.preferBrowser(production, debug = true))
+        assertFalse(FieldPasskey.preferBrowser(production, debug = false))
+        assertFalse(FieldPasskey.preferBrowser("https://staging.example", debug = true))
+        assertFalse(FieldPasskey.preferBrowser("$production.other.example", debug = true))
+        assertFalse(FieldPasskey.preferBrowser("$production:9443", debug = true))
+        assertFalse(FieldPasskey.preferBrowser("http://protocolx.mandonothing.com", debug = true))
+    }
+
+    @Test
+    fun browserLaunchRequiresTheConfiguredCallbackServer() {
+        val trusted = "https://${BuildConfig.PASSKEY_HOST}"
+        val other = "https://other.example"
+        assertTrue(FieldPasskey.canLaunchBrowser(trusted, "  $trusted/  "))
+        assertFalse(FieldPasskey.canLaunchBrowser(trusted, other))
+        assertFalse(FieldPasskey.canLaunchBrowser(trusted, "$trusted:9443"))
+        assertFalse(FieldPasskey.canLaunchBrowser(trusted, "invalid address"))
+        assertFalse(FieldPasskey.canLaunchBrowser(other, other))
+    }
+
+    @Test
     fun webPasskeyRequiresTheOriginalServerVerifierAndBoundedAge() {
         val trusted = "https://${BuildConfig.PASSKEY_HOST}"
         assertTrue(FieldPasskey.canUseBrowser(trusted))
@@ -27,12 +50,17 @@ class FieldAuthTest {
         val verifier = "v".repeat(43)
         val state = FieldPasskey.handoffState(verifier)
         val code = "x".repeat(43)
-        assertTrue(FieldPasskey.acceptsCallback(code, state, verifier, 0))
-        assertFalse(FieldPasskey.acceptsCallback(code, state, "w".repeat(43), 1))
-        assertFalse(FieldPasskey.acceptsCallback(code, state, verifier, 300_001))
-        assertFalse(FieldPasskey.acceptsCallback(code, state, verifier, -1))
-        assertFalse(FieldPasskey.acceptsCallback(code + "?", state, verifier, 1))
-        assertFalse(FieldPasskey.acceptsCallback(code, null, verifier, 1))
+        assertEquals(FieldPasskey.Callback.VALID, FieldPasskey.checkCallback(code, state, verifier, 0))
+        assertEquals(FieldPasskey.Callback.VALID, FieldPasskey.checkCallback(code, state, verifier, 300_000))
+        assertEquals(FieldPasskey.Callback.EXPIRED, FieldPasskey.checkCallback(code, state, verifier, 300_001))
+        assertEquals(FieldPasskey.Callback.INVALID, FieldPasskey.checkCallback(code, state, verifier, -1))
+        assertEquals(FieldPasskey.Callback.INVALID, FieldPasskey.checkCallback(code + "?", state, verifier, 1))
+        assertEquals(FieldPasskey.Callback.INVALID, FieldPasskey.checkCallback(code, null, verifier, 1))
+        val newer = "w".repeat(43)
+        for (age in listOf(1L, 300_001L)) {
+            assertEquals(FieldPasskey.Callback.INVALID, FieldPasskey.checkCallback(code, state, newer, age))
+        }
+        assertEquals(FieldPasskey.Callback.INVALID, FieldPasskey.checkCallback(code, state, "", 300_001))
     }
 
     @Test
