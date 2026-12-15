@@ -30,8 +30,11 @@ internal class RnsAwareTransportCoordinator(
     val diagnostics: StateFlow<RnsAwareDiagnosticsSnapshot> = mutableDiagnostics.asStateFlow()
 
     private val jobs = mutableListOf<Job>()
+    private var started = false
 
     fun start() {
+        if (started) return
+        started = true
         wifiAwareAdapter.start()
         val initialWifi = wifiAwareAdapter.linkStatus.value
         bleL2capAdapter.onWifiAwareStateChanged(
@@ -113,6 +116,20 @@ internal class RnsAwareTransportCoordinator(
     fun registerWith(gateway: CommGateway) {
         gateway.registerAdapter(wifiAwareAdapter)
         gateway.registerAdapter(bleL2capAdapter)
+    }
+
+    /** Puts local Wi-Fi Aware & BLE radios into standby (e.g. while WAN is healthy). */
+    fun setStandby(standby: Boolean) {
+        wifiAwareAdapter.setStandby(standby)
+        bleL2capAdapter.setStandby(standby)
+        syncSnapshots()
+    }
+
+    /** Adjusts radio scan/probe cadence for background/low-power operation. */
+    fun setPowerSaving(lowPower: Boolean) {
+        wifiAwareAdapter.setPowerSaving(lowPower)
+        bleL2capAdapter.setPowerSaving(lowPower)
+        if (started) syncSnapshots()
     }
 
     override fun close() {

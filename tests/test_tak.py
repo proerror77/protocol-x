@@ -297,6 +297,7 @@ class TakTests(unittest.TestCase):
         self.assertEqual(state.status_code, 200)
         body = state.json()
         self.assertTrue(body["configured"])
+        self.assertEqual(body["ots_map_url"], "https://tak.example/map")
         self.assertEqual(len(body["layers"]), 1)
         self.assertEqual(body["layers"][0]["id"], layer_id)
         self.assertTrue(any(item["callsign"] == "VIP 集结点" for item in body["outbound"]))
@@ -311,13 +312,13 @@ class TakTests(unittest.TestCase):
         denied_vid = client.post(
             "/api/events/golf-demo/tak/videos",
             headers=self.staff,
-            json={"name": "无人机-01", "protocol": "hls", "url": "https://47.238.64.250:8888/cam1/index.m3u8"},
+            json={"name": "无人机-01", "protocol": "hls", "url": "https://47.242.62.124:8888/cam1/index.m3u8"},
         )
         self.assertEqual(denied_vid.status_code, 403)
         created_vid = client.post(
             "/api/events/golf-demo/tak/videos",
             headers=self.dispatcher,
-            json={"name": "无人机-01", "protocol": "webrtc_iframe", "url": "https://47.238.64.250:8889/cam1/", "latitude": 22.4975, "longitude": 114.1201},
+            json={"name": "无人机-01", "protocol": "webrtc_iframe", "url": "https://47.242.62.124:8889/cam1/", "latitude": 22.4975, "longitude": 114.1201},
         )
         self.assertEqual(created_vid.status_code, 201)
         vid_id = created_vid.json()["id"]

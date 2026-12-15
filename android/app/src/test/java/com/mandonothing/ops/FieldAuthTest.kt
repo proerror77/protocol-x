@@ -19,6 +19,23 @@ import org.junit.Test
 
 class FieldAuthTest {
     @Test
+    fun webPasskeyRequiresTheOriginalServerVerifierAndBoundedAge() {
+        val trusted = "https://${BuildConfig.PASSKEY_HOST}"
+        assertTrue(FieldPasskey.canUseBrowser(trusted))
+        assertFalse(FieldPasskey.canUseBrowser("$trusted.other.example"))
+        assertFalse(FieldPasskey.canUseBrowser("http://${BuildConfig.PASSKEY_HOST}"))
+        val verifier = "v".repeat(43)
+        val state = FieldPasskey.handoffState(verifier)
+        val code = "x".repeat(43)
+        assertTrue(FieldPasskey.acceptsCallback(code, state, verifier, 0))
+        assertFalse(FieldPasskey.acceptsCallback(code, state, "w".repeat(43), 1))
+        assertFalse(FieldPasskey.acceptsCallback(code, state, verifier, 300_001))
+        assertFalse(FieldPasskey.acceptsCallback(code, state, verifier, -1))
+        assertFalse(FieldPasskey.acceptsCallback(code + "?", state, verifier, 1))
+        assertFalse(FieldPasskey.acceptsCallback(code, null, verifier, 1))
+    }
+
+    @Test
     fun configuredServerPrefersSavedPreferenceAndFallsBackToDefault() {
         assertEquals("https://default.example", resolveConfiguredServer(null, "https://default.example"))
         assertEquals("https://default.example", resolveConfiguredServer("   ", "https://default.example"))

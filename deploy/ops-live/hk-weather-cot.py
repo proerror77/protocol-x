@@ -127,7 +127,7 @@ def main():
     tls = ssl.create_default_context(cafile=str(credentials / "ca.pem"))
     tls.load_cert_chain(credentials / "client.pem", credentials / "client.key")
     with socket.create_connection(("127.0.0.1", 8089), timeout=8) as raw:
-        with tls.wrap_socket(raw, server_hostname="47.238.64.250") as connection:
+        with tls.wrap_socket(raw, server_hostname="47.242.62.124") as connection:
             for event in payloads:
                 connection.sendall(event)
             time.sleep(1)

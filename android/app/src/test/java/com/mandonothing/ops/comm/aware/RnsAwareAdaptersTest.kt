@@ -400,4 +400,97 @@ class RnsAwareAdaptersTest {
         assertFalse(coordinator.diagnostics.value.leakCounters.hasLeaks)
         assertTrue(bridge.attached.isEmpty())
     }
+
+    @Test
+    fun standbySuspendsBothRadiosWhenWanOnlineAndResumesCleanlyOnOffline() {
+        val bridge = FakeRnsFrameBridge()
+        val wifiDriver = SimulatedWifiAwareDriver(available = true)
+        var bleLowPowerFlag = false
+        val bleDriver = object : BleL2capDriver {
+            var running = false
+            override fun isAvailable(): Boolean = true
+            override fun start(events: BleL2capDriver.Events): Boolean {
+                running = true
+                return true
+            }
+            override fun connect(peerId: String, psm: Int, handle: Any?, events: BleL2capDriver.Events) = null
+            override fun setLowPowerMode(lowPower: Boolean) {
+                bleLowPowerFlag = lowPower
+            }
+            override fun stop() {
+                running = false
+            }
+            override fun close() {
+                running = false
+            }
+        }
+        val callbackDriver = FakeNetworkDriver()
+        val config = RnsLinkConfig.mobilePowerSaving().copy(probeIntervalMs = 0L)
+
+        val wifiAdapter = RnsWifiAwareAdapter(
+            bridge = bridge,
+            localDeviceToken = 10,
+            config = config,
+            driver = wifiDriver,
+            callbackDriver = callbackDriver,
+        )
+        val bleAdapter = RnsBleL2capAdapter(
+            bridge = bridge,
+            localDeviceToken = 10,
+            config = config,
+            driver = bleDriver,
+        )
+        val coordinator = RnsAwareTransportCoordinator(wifiAdapter, bleAdapter)
+        coordinator.setStandby(true)
+        coordinator.setPowerSaving(true)
+        coordinator.start()
+        assertTrue(bridge.attached.isEmpty())
+        assertFalse(bleDriver.running)
+        assertTrue(wifiDriver.events == null)
+        coordinator.setStandby(false)
+        coordinator.setPowerSaving(false)
+        assertFalse(bleLowPowerFlag)
+        assertTrue("wifi-aware" in bridge.attached)
+        assertTrue(bleDriver.running)
+
+        // Enter WAN-online standby -> both Wi-Fi Aware and BLE must suspend cleanly.
+        coordinator.setStandby(true)
+        assertFalse("wifi-aware" in bridge.attached)
+        assertFalse("ble-l2cap" in bridge.attached)
+        assertFalse(bleDriver.running)
+        assertEquals(CommReachability.UNAVAILABLE, wifiAdapter.linkStatus.value.reachability)
+        assertEquals("公网在线 · 省电待机", wifiAdapter.linkStatus.value.statusLabel)
+        assertEquals(CommReachability.UNAVAILABLE, bleAdapter.linkStatus.value.reachability)
+        assertEquals("公网在线 · 省电待机", bleAdapter.linkStatus.value.statusLabel)
+
+        // A callback posted before suspension cannot re-register an interface.
+        wifiDriver.events!!.onAvailabilityChanged(true)
+        wifiDriver.events!!.onPeerDiscovered("late", 20, -50, false)
+        assertTrue(bridge.attached.isEmpty())
+        assertTrue(callbackDriver.active.isEmpty())
+
+        // Background power-saving propagates to BLE driver even when resuming offline.
+        coordinator.setPowerSaving(true)
+        assertTrue(bleLowPowerFlag)
+
+        // Leave standby (WAN dropped) -> both radios resume automatically.
+        coordinator.setStandby(false)
+        assertTrue("wifi-aware" in bridge.attached)
+        assertTrue(bleDriver.running)
+        assertEquals(CommReachability.DISCOVERING, wifiAdapter.linkStatus.value.reachability)
+
+        coordinator.close()
+        assertFalse(coordinator.diagnostics.value.leakCounters.hasLeaks)
+    }
+
+    @Test
+    fun mobileProfileSlowsBackgroundProbesWithoutEnablingDisabledSessions() {
+        val mobile = RnsLinkConfig.mobilePowerSaving()
+        assertEquals(4, mobile.maxActiveWifiAwareLinks)
+        assertEquals(3, mobile.maxActiveBleLinks)
+        assertEquals(15_000L, mobile.effectiveProbeIntervalMs(false))
+        assertEquals(30_000L, mobile.effectiveProbeIntervalMs(true))
+        assertEquals(0L, mobile.copy(probeIntervalMs = 0).effectiveProbeIntervalMs(true))
+        assertEquals(45_000L, mobile.copy(probeIntervalMs = 45_000).effectiveProbeIntervalMs(true))
+    }
 }

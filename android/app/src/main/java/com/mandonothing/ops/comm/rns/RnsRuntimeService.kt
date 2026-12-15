@@ -5,9 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import com.mandonothing.ops.comm.network.RnsWanHealth
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -48,8 +52,56 @@ class RnsRuntimeService : Service() {
     private var stateForwardJob: Job? = null
     private var foreground = false
 
+    // This service can outlive both the Activity and the voice service. Loss of the
+    // validated default network must wake nearby radios even when neither is polling.
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            serviceScope.launch {
+                if (currentNetwork != network) {
+                    currentNetwork = network
+                    setNetworkValidated(false)
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            serviceScope.launch {
+                if (currentNetwork == network) {
+                    currentNetwork = null
+                    setNetworkValidated(false)
+                }
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            serviceScope.launch {
+                if (currentNetwork != network) return@launch
+                val valid = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (valid != networkValidated) {
+                    networkValidated = valid
+                    wan.validationChanged(valid)
+                }
+            }
+        }
+    }
+    private var currentNetwork: Network? = null
+    private var watchingNetwork = false
+
+    private var networkValidated = false
+
+    private fun setNetworkValidated(valid: Boolean) {
+        networkValidated = valid
+        wan.networkChanged(serviceScope, valid)
+    }
+
     override fun onCreate() {
         super.onCreate()
+        loadPowerMode(applicationContext)
+        currentNetwork = connectivity.activeNetwork
+        watchingNetwork = runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }.isSuccess
+        setNetworkValidated(watchingNetwork && currentNetwork?.let(connectivity::getNetworkCapabilities)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
         store = RnsLocalStore(applicationContext)
         val engine = engineFactory?.invoke(applicationContext) ?: UniFFIRnsCoreEngine()
         coordinator = RnsRuntimeCoordinator(
@@ -96,6 +148,9 @@ class RnsRuntimeService : Service() {
             val ok = if (config != null) coordinator.start(config) else coordinator.restoreIfConfigured()
             val activeCfg = config ?: coordinator.currentConfig()
             if (ok && activeCfg != null) {
+                integrationController.setUiActive(uiActive)
+                integrationController.setEmergencyKeepRadiosOn(emergencyKeepRadiosOn)
+                integrationController.setWanOnline(wan.online.value)
                 runCatching {
                     integrationController.startAndroidRadios(applicationContext, activeCfg, serviceScope)
                 }
@@ -111,14 +166,27 @@ class RnsRuntimeService : Service() {
         return START_STICKY
     }
 
+    private fun nextMaintenanceDelayMs(): Long {
+        val pendingOutbox = coordinator.snapshot.value.pendingOutboxCount
+        return when {
+            integrationController.isRadiosInStandby && pendingOutbox == 0 -> STANDBY_MAINTENANCE_INTERVAL_MS
+            !uiActive -> BACKGROUND_MAINTENANCE_INTERVAL_MS
+            else -> MAINTENANCE_INTERVAL_MS
+        }
+    }
+
     private fun startMaintenanceLoop(startupJob: Job) {
         maintenanceJob?.cancel()
         maintenanceJob = serviceScope.launch(Dispatchers.IO) {
             startupJob.join()
             while (true) {
-                delay(MAINTENANCE_INTERVAL_MS)
-                runCatching { coordinator.retryPendingOutbox() }
-                runCatching { integrationController.pollMultiHopTelemetry() }
+                delay(nextMaintenanceDelayMs())
+                if (coordinator.snapshot.value.pendingOutboxCount > 0) {
+                    runCatching { coordinator.retryPendingOutbox() }
+                }
+                if (!integrationController.isRadiosInStandby) {
+                    runCatching { integrationController.pollMultiHopTelemetry() }
+                }
             }
         }
     }
@@ -179,6 +247,8 @@ class RnsRuntimeService : Service() {
     }
 
     override fun onDestroy() {
+        if (watchingNetwork) runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
+        wan.networkChanged(null, false)
         stopRuntime(clearPersistedConfig = false)
         runCatching { integrationController.close() }
         stateForwardJob?.cancel()
@@ -225,7 +295,9 @@ class RnsRuntimeService : Service() {
     companion object {
         private const val CHANNEL_ID = "protocol_x_rns_runtime"
         private const val SERVICE_ID = 7821
-        private const val MAINTENANCE_INTERVAL_MS = 10_000L
+        private const val MAINTENANCE_INTERVAL_MS = 15_000L
+        private const val BACKGROUND_MAINTENANCE_INTERVAL_MS = 30_000L
+        private const val STANDBY_MAINTENANCE_INTERVAL_MS = 60_000L
         private const val ACTION_START = "com.mandonothing.ops.rns.START"
         private const val ACTION_STOP = "com.mandonothing.ops.rns.STOP"
         private const val EXTRA_ACCOUNT = "account"
@@ -259,6 +331,41 @@ class RnsRuntimeService : Service() {
         @Volatile
         internal var pttBridge: RnsPttTransportBridge? = null
             private set
+
+        internal val wan = RnsWanHealth { activeIntegration?.setWanOnline(it) }
+
+        @Volatile
+        internal var uiActive: Boolean = false
+            private set
+
+        @Volatile
+        internal var emergencyKeepRadiosOn: Boolean = false
+            private set
+
+        private const val POWER_PREFS = "rns_power_mode"
+        private const val KEY_EMERGENCY_ALWAYS_ON = "emergency_always_on"
+
+        internal fun loadPowerMode(context: Context): Boolean {
+            val saved = context.getSharedPreferences(POWER_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_EMERGENCY_ALWAYS_ON, false)
+            emergencyKeepRadiosOn = saved
+            activeIntegration?.setEmergencyKeepRadiosOn(saved)
+            return saved
+        }
+
+        internal fun setEmergencyKeepRadiosOn(context: Context, enabled: Boolean) {
+            emergencyKeepRadiosOn = enabled
+            context.getSharedPreferences(POWER_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_EMERGENCY_ALWAYS_ON, enabled)
+                .apply()
+            activeIntegration?.setEmergencyKeepRadiosOn(enabled)
+        }
+
+        internal fun setUiActive(active: Boolean) {
+            uiActive = active
+            activeIntegration?.setUiActive(active)
+        }
 
         internal val topologyDiagnostics = RnsTopologyDiagnostics()
 

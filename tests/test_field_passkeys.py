@@ -285,3 +285,109 @@ def test_rate_limits_trust_configured_proxy_and_reject_spoofed_headers(tmp_path,
                                    headers={"X-Forwarded-For": f"203.0.113.{index}"}).status_code == 202
     assert untrusted_peer.post("/api/field/email/request", json={"email": "spoof60@example.test"},
                                headers={"X-Forwarded-For": "203.0.113.250"}).status_code == 429
+
+
+def test_web_passkey_origin_and_one_time_handoff_exchange(tmp_path, monkeypatch):
+    configure(monkeypatch, rp=True)
+    client = TestClient(create_app(tmp_path / "web-passkey.db"))
+    page = client.get("/passkey/auth")
+    assert page.status_code == 200
+    assert page.headers["Cache-Control"] == "no-store"
+    assert "navigator.credentials" in page.text
+
+    person = add_person(client, "网页通行员", group(client))
+    invite = person["binding_code"]
+    key = ec.generate_private_key(ec.SECP256R1())
+    numbers = key.public_key().public_numbers()
+    cose = cbor2.dumps({
+        1: 2, 3: -7, -1: 1,
+        -2: numbers.x.to_bytes(32, "big"),
+        -3: numbers.y.to_bytes(32, "big"),
+    })
+    credential_id = b"web-passkey-cred-01"
+    web_origin = f"https://{RP}"
+    rp_hash = hashlib.sha256(RP.encode()).digest()
+
+    reg_start = ok(client.post(PASSKEY + "/register/options", json={"code": invite}))
+    reg_client_data = json.dumps({
+        "type": "webauthn.create",
+        "challenge": reg_start["options"]["challenge"],
+        "origin": web_origin,
+    }).encode()
+    auth_data = rp_hash + bytes([0x45]) + (1).to_bytes(4, "big") + bytes(16) + len(credential_id).to_bytes(2, "big") + credential_id + cose
+    attestation = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth_data})
+    state = "state_web_handoff_1234567890"
+    reg_handoff = ok(client.post(PASSKEY + "/register/verify", json={
+        "ceremony": reg_start["ceremony"],
+        "invite_code": invite,
+        "handoff_state": state,
+        "credential": {
+            "id": bytes_to_base64url(credential_id),
+            "rawId": bytes_to_base64url(credential_id),
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": bytes_to_base64url(reg_client_data),
+                "attestationObject": bytes_to_base64url(attestation),
+            },
+        },
+    }))
+    assert "handoff_code" in reg_handoff and "session_token" not in reg_handoff
+    assert reg_handoff["state"] == state
+
+    # Wrong state is rejected
+    assert client.post(PASSKEY + "/handoff/exchange", json={
+        "code": reg_handoff["handoff_code"],
+        "state": "wrong_state_1234567890",
+    }).status_code == 401
+
+    # Correct state exchanges once for a working session_token
+    exchanged = ok(client.post(PASSKEY + "/handoff/exchange", json={
+        "code": reg_handoff["handoff_code"],
+        "state": state,
+    }))
+    assert ok(client.get("/api/bootstrap", headers={"Authorization": "Bearer " + exchanged["session_token"]}))
+
+    # Replay is rejected
+    assert client.post(PASSKEY + "/handoff/exchange", json={
+        "code": reg_handoff["handoff_code"],
+        "state": state,
+    }).status_code == 401
+
+    def login(counter):
+        start = ok(client.post(PASSKEY + "/login/options"))
+        data = json.dumps({"type": "webauthn.get", "challenge": start["options"]["challenge"],
+                           "origin": web_origin}).encode()
+        auth = rp_hash + b"\x05" + counter.to_bytes(4, "big")
+        sig = key.sign(auth + hashlib.sha256(data).digest(), ec.ECDSA(hashes.SHA256()))
+        verifier = "z" * 43
+        state = "v2_" + hashlib.sha256(verifier.encode()).hexdigest()
+        payload = {"ceremony": start["ceremony"], "credential": {
+            "id": bytes_to_base64url(credential_id), "rawId": bytes_to_base64url(credential_id),
+            "type": "public-key", "response": {
+                "clientDataJSON": bytes_to_base64url(data), "authenticatorData": bytes_to_base64url(auth),
+                "signature": bytes_to_base64url(sig), "userHandle": bytes_to_base64url(person["actor"].encode()),
+            }}}
+        # Only the Android certificate origin may obtain a direct session.
+        assert client.post(PASSKEY + "/login/verify", json=payload).status_code == 401
+        grant = ok(client.post(PASSKEY + "/login/verify", json={**payload, "handoff_state": state}))
+        assert set(grant) == {"handoff_code", "state"} and grant["state"] == state
+        return {"code": grant["handoff_code"], "state": state, "verifier": verifier}
+
+    exchange = PASSKEY + "/handoff/exchange"
+    proof = login(2)
+    assert client.post(exchange, json={**proof, "verifier": None}).status_code == 401
+    assert client.post(exchange, json={**proof, "verifier": "x" * 43}).status_code == 401
+    original = {"Authorization": "Bearer " + exchanged["session_token"]}
+    assert client.get("/api/bootstrap", headers=original).status_code == 200
+    with client.app.state.store.connect(write=True) as conn:
+        row = dict(conn.execute("SELECT * FROM field_passkey_grants").fetchone())
+        assert not set(row.values()).intersection(proof.values())
+        conn.execute("UPDATE field_passkey_grants SET expires_at=?", (expiry(-1),))
+    assert client.post(exchange, json=proof).status_code == 401
+    proof = login(3)
+    assert ok(client.post(exchange, json=proof))["identity"]["actor"] == person["actor"]
+    assert client.get("/api/bootstrap", headers=original).status_code == 401
+    assert client.post(exchange, json=proof).status_code == 401
+    proof = login(4)
+    ok(client.post(f"{BASE}/people/{person['actor']}/revoke", headers=DISPATCH))
+    assert client.post(exchange, json=proof).status_code == 401

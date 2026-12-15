@@ -43,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class DefaultCommGateway(
     private val context: Context?,
     private val scope: CoroutineScope,
-    observeNearby: Boolean = context != null,
+    private val observeNearby: Boolean = context != null,
 ) : CommGateway {
     private val settings by lazy { context?.let(::NearbySettings) }
     private val rnsStore by lazy { context?.let(::RnsLocalStore) }
@@ -86,6 +86,8 @@ internal class DefaultCommGateway(
 
     private fun observeRnsRuntime() {
         scope.launch {
+            launch { RnsRuntimeService.wan.online.collect { publishNetworkAndMessages() } }
+            launch { RnsRuntimeService.wan.serverReachable.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.awareNetworkState.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.awareDiagnostics.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.snapshot.collect { publishNetworkAndMessages() } }
@@ -110,6 +112,7 @@ internal class DefaultCommGateway(
 
     override fun setUiActive(active: Boolean) {
         uiActive = active
+        RnsRuntimeService.setUiActive(active)
         if (active) {
             RnsRuntimeService.activeIntegration?.pollMultiHopTelemetry()
         }
@@ -340,6 +343,8 @@ internal class DefaultCommGateway(
         val topo = topologyDiagnostics.snapshot.value
         val netMgrState = networkManager.state.value
         return buildString {
+            val mode = if (RnsRuntimeService.emergencyKeepRadiosOn) "应急全开" else "常规省电"
+            appendLine("省电策略  $mode")
             appendLine("可达组员  ${state.reachablePeerCount}")
             netMgrState.selectedRoute?.let { appendLine("当前路由  ${it.transportKind.displayName}") }
             appendLine("Wi-Fi Aware  ${wifi?.statusLabel ?: "未启用"} · ${wifi?.peerCount ?: 0} 人")
@@ -355,6 +360,11 @@ internal class DefaultCommGateway(
 
     fun updateServerConnectivity(hasInternet: Boolean, validatedInternet: Boolean, serverReachable: Boolean) {
         val current = mutableNetworkState.value
+        if (observeNearby) {
+            val wan = RnsRuntimeService.wan
+            wan.report(wan.beginProbe(), serverReachable)
+            return
+        }
         if (current.hasInternet == hasInternet &&
             current.validatedInternet == validatedInternet &&
             current.serverReachable == serverReachable
@@ -365,9 +375,9 @@ internal class DefaultCommGateway(
     }
 
     private fun publishNetworkAndMessages(
-        hasInternet: Boolean = mutableNetworkState.value.hasInternet,
-        validatedInternet: Boolean = mutableNetworkState.value.validatedInternet,
-        serverReachable: Boolean = mutableNetworkState.value.serverReachable,
+        hasInternet: Boolean = if (observeNearby) RnsRuntimeService.wan.online.value else mutableNetworkState.value.hasInternet,
+        validatedInternet: Boolean = if (observeNearby) hasInternet else mutableNetworkState.value.validatedInternet,
+        serverReachable: Boolean = if (observeNearby) RnsRuntimeService.wan.serverReachable.value else mutableNetworkState.value.serverReachable,
     ) {
         val currentScope = activeScope
         val cred = currentCredential(currentScope)
@@ -454,7 +464,8 @@ internal class DefaultCommGateway(
             RnsNetworkInputs(
                 hasInternet = state.hasInternet,
                 validatedInternet = state.validatedInternet,
-                serverReachable = state.serverReachable,
+                // An Ops response enables polling immediately, but cannot promote PTT by itself.
+                serverReachable = state.serverReachable && (!observeNearby || state.validatedInternet),
                 lanRnsAvailable = rnsStatus?.reachability == CommReachability.CONNECTED,
                 lanRnsRttMs = topo.bestLinkRttMs,
                 lanRnsPeerCount = maxOf(rnsStatus?.peerCount ?: 0, topo.reachableDestinations),
@@ -465,6 +476,7 @@ internal class DefaultCommGateway(
                 rnsMeshStatus = rnsStatus,
                 topology = topo,
             ),
+            settledWan = observeNearby && state.validatedInternet && state.serverReachable,
         )
     }
 

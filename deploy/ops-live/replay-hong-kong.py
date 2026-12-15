@@ -47,7 +47,7 @@ def position_event(asset, step, observed_at):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--tls-dir", type=Path, default=Path("/etc/golf-ops-demo-positions"))
-    parser.add_argument("--server-name", default="47.238.64.250")
+    parser.add_argument("--server-name", default="47.242.62.124")
     parser.add_argument("--steps", type=int, choices=range(1, 11), default=6)
     args = parser.parse_args()
     tls = ssl.create_default_context(cafile=str(args.tls_dir / "ca.pem"))

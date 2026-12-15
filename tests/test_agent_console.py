@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.main import create_app
@@ -63,6 +64,22 @@ class AgentConsoleTests(unittest.TestCase):
             },
         )
         self.assertEqual(executed.status_code, 200)
+
+    def test_hk_default_endpoints_and_overrides(self):
+        def endpoints():
+            base = "/api/events/golf-demo"
+            state = self.client.get(base + "/tak/map-state", headers=self.dispatcher).json()
+            video = self.client.get(base + "/livekit/video-channels", headers=self.dispatcher).json()
+            return state["ots_map_url"], state["ots_dashboard_url"], video["default_rtc_url"]
+
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(endpoints(), ("https://47.242.62.124/map", "https://47.242.62.124/dashboard",
+                                           "wss://47.242.62.124:9443/rtc"))
+        with patch.dict("os.environ", {"OPS_TAK_COT_HOST": "tak.example",
+                                       "OPS_TAK_DASHBOARD_URL": "https://dispatch.example/control",
+                                       "OPS_LIVEKIT_PUBLIC_URL": "wss://rtc.example/rtc"}, clear=True):
+            self.assertEqual(endpoints(), ("https://tak.example/map", "https://dispatch.example/control",
+                                           "wss://rtc.example/rtc"))
 
     def test_livekit_video_channels_discovery(self):
         res = self.client.get("/api/events/golf-demo/livekit/video-channels", headers=self.dispatcher)

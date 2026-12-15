@@ -549,7 +549,7 @@ def register_tak(app, identity, store, settings):
     @app.get("/api/events/{event_id}/tak/map-state")
     def tak_map_state(event_id: str, user=Depends(identity)):
         configured = bool(settings and settings.event_id == event_id)
-        ots_host = (settings.cot_host if configured else os.getenv("OPS_TAK_COT_HOST", "47.238.64.250")).strip()
+        ots_host = (settings.cot_host if configured else os.getenv("OPS_TAK_COT_HOST", "47.242.62.124")).strip()
         ots_map_url = os.getenv("OPS_TAK_MAP_URL", f"https://{ots_host}/map").strip()
         ots_dashboard_url = os.getenv("OPS_TAK_DASHBOARD_URL", f"https://{ots_host}/dashboard").strip()
         with store.connect() as conn:

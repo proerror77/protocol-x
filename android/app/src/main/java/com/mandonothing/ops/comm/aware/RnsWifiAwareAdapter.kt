@@ -117,6 +117,8 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
     private val closed = AtomicBoolean(false)
     private val bridgeAttached = AtomicBoolean(false)
     @Volatile private var hardwareAvailable = false
+    @Volatile private var standby = false
+    @Volatile private var powerSaving = false
     @Volatile private var lastActivityMs = 0L
     @Volatile private var lastDeliveryMs = 0L
     @Volatile private var maintenanceFuture: ScheduledFuture<*>? = null
@@ -138,7 +140,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
 
     private val driverEvents = object : WifiAwareDriver.Events {
         override fun onAvailabilityChanged(available: Boolean) {
-            if (closed.get()) return
+            if (closed.get() || standby) return
             hardwareAvailable = available
             if (!available) {
                 teardownAllLinks(detachBridge = true)
@@ -154,7 +156,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
             rssiDbm: Int?,
             isBridgeCandidate: Boolean,
         ) {
-            if (closed.get() || !hardwareAvailable) return
+            if (closed.get() || standby || !hardwareAvailable) return
             if (ifacGuard?.isPeerAllowed(peerId, nowMs = clockMs()) == false) return
             peerTokens[peerId] = remoteToken
             capacity.onPeerDiscovered(
@@ -179,7 +181,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
         }
 
         override fun onPeerHello(peerId: String, remoteToken: Int, rssiDbm: Int?, useUdp: Boolean) {
-            if (closed.get() || !hardwareAvailable) return
+            if (closed.get() || standby || !hardwareAvailable) return
             if (ifacGuard?.isPeerAllowed(peerId, nowMs = clockMs()) == false) return
             if (sessions.containsKey(peerId) || callbackRegistry.contains(peerId)) return
             val now = clockMs()
@@ -209,7 +211,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
         }
 
         override fun onPeerReady(peerId: String, useUdp: Boolean) {
-            if (closed.get() || !hardwareAvailable) return
+            if (closed.get() || standby || !hardwareAvailable) return
             if (sessions.containsKey(peerId) || callbackRegistry.contains(peerId)) return
             val now = clockMs()
             peerUdpFlags[peerId] = useUdp
@@ -228,7 +230,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
         }
 
         override fun onDataPathConnected(peerId: String, transport: RnsPeerLinkSession.Transport) {
-            if (closed.get() || ifacGuard?.isPeerAllowed(peerId, nowMs = clockMs()) == false) {
+            if (closed.get() || standby || ifacGuard?.isPeerAllowed(peerId, nowMs = clockMs()) == false) {
                 runCatching { transport.close() }
                 return
             }
@@ -248,7 +250,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
                 radio = RnsRadioKind.WIFI_AWARE,
                 transport = transport,
                 maxFrameBytes = config.maxFrameBytes,
-                probeIntervalMs = config.probeIntervalMs,
+                probeIntervalMs = config.effectiveProbeIntervalMs(powerSaving),
                 capacity = capacity,
                 ioExecutor = ioExecutor,
                 scheduler = scheduler,
@@ -274,26 +276,73 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
         }
     }
 
+    private fun scheduleMaintenance() {
+        maintenanceFuture?.cancel(false)
+        val intervalMs = config.effectiveProbeIntervalMs(powerSaving)
+        maintenanceFuture = scheduler.scheduleAtFixedRate(
+            { runCatching { runMaintenance() } },
+            intervalMs.coerceAtLeast(250L),
+            intervalMs.coerceAtLeast(250L),
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
     /** Starts NAN discovery, attaches to [RnsFrameBridge], and schedules peer pruning/rotation. */
     fun start() {
         if (closed.get() || !started.compareAndSet(false, true)) return
+        if (standby) {
+            publishState()
+            return
+        }
         hardwareAvailable = driver.isAvailable()
         if (hardwareAvailable) {
             attachBridgeIfNeeded()
         }
         driver.start(driverEvents)
-        maintenanceFuture = scheduler.scheduleAtFixedRate(
-            { runCatching { runMaintenance() } },
-            config.probeIntervalMs.coerceAtLeast(250L),
-            config.probeIntervalMs.coerceAtLeast(250L),
-            TimeUnit.MILLISECONDS,
-        )
+        scheduleMaintenance()
         publishState()
+    }
+
+    /** Suspends or resumes Wi-Fi Aware NAN discovery and links (e.g. standby when WAN is healthy). */
+    fun setStandby(enableStandby: Boolean) {
+        if (closed.get() || standby == enableStandby) return
+        standby = enableStandby
+        if (!started.get()) {
+            publishState()
+            return
+        }
+        if (enableStandby) {
+            hardwareAvailable = false
+            maintenanceFuture?.cancel(false)
+            maintenanceFuture = null
+            teardownAllLinks(detachBridge = true)
+            runCatching { driver.stop() }
+            capacity.clear()
+            peerTokens.clear()
+            peerUdpFlags.clear()
+        } else {
+            hardwareAvailable = driver.isAvailable()
+            if (hardwareAvailable) attachBridgeIfNeeded()
+            driver.start(driverEvents)
+            scheduleMaintenance()
+        }
+        publishState()
+    }
+
+    /** Adjusts probe and maintenance cadence for background/low-power operation. */
+    fun setPowerSaving(lowPower: Boolean) {
+        if (closed.get() || powerSaving == lowPower) return
+        powerSaving = lowPower
+        val interval = config.effectiveProbeIntervalMs(powerSaving)
+        sessions.values.forEach { it.updateProbeInterval(interval) }
+        if (started.get() && !standby) {
+            scheduleMaintenance()
+        }
     }
 
     /** Re-evaluates hardware availability and runs a maintenance cycle immediately. */
     fun refresh() {
-        if (closed.get()) return
+        if (closed.get() || standby) return
         val available = driver.isAvailable()
         if (available != hardwareAvailable) {
             driverEvents.onAvailabilityChanged(available)
@@ -304,7 +353,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
 
     /** Runs deterministic peer pruning + anti-partition rotation and returns maintenance actions. */
     fun runMaintenance(): PeerCapacityManager.MaintenanceActions {
-        if (closed.get()) return PeerCapacityManager.MaintenanceActions()
+        if (closed.get() || standby) return PeerCapacityManager.MaintenanceActions()
         val now = clockMs()
         val actions = capacity.pruneAndRotate(now)
         actions.evictPeers.forEach { evictId ->
@@ -352,7 +401,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
         outbound.kind != CommEnvelopeKind.SYSTEM_EVENT
 
     override suspend fun send(outbound: CommOutboundMessage): CommSendResult {
-        if (closed.get() || !hardwareAvailable) {
+        if (closed.get() || standby || !hardwareAvailable) {
             return CommSendResult.Rejected("Wi-Fi Aware 不可用", retryable = true)
         }
         val payload = outboundCodec(outbound)
@@ -385,7 +434,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
     fun standbyPeerMetrics(): List<RnsPeerQualityMetrics> = capacity.standbyPeers()
 
     private fun attachBridgeIfNeeded() {
-        if (closed.get() || !bridgeAttached.compareAndSet(false, true)) return
+        if (closed.get() || standby || !bridgeAttached.compareAndSet(false, true)) return
         bridge.attachInterface(
             interfaceTag = interfaceTag,
             kind = RnsCustomInterfaceKind.WIFI_AWARE,
@@ -402,7 +451,7 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
     }
 
     private fun tryEngagePeer(peerId: String, useUdp: Boolean) {
-        if (closed.get() || !hardwareAvailable) return
+        if (closed.get() || standby || !hardwareAvailable) return
         if (sessions.containsKey(peerId) || callbackRegistry.contains(peerId)) return
         val now = clockMs()
         if (!admitPeer(peerId, now)) return
@@ -572,15 +621,20 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
         val costs = activePeers.map { it.pathCost(now, config.stalePeerTimeoutMs) }.sortedBy { it.cost }
         val bestCost = costs.firstOrNull()
         val reachability = when {
-            closed.get() || !hardwareAvailable -> CommReachability.UNAVAILABLE
+            closed.get() || standby || !hardwareAvailable -> CommReachability.UNAVAILABLE
             activePeers.isNotEmpty() -> CommReachability.CONNECTED
             else -> CommReachability.DISCOVERING
+        }
+        val statusLabel = if (standby && !closed.get()) {
+            "公网在线 · 省电待机"
+        } else {
+            RnsPathCostCalculator.formatStatusLabel(reachability, bestCost, activePeers.size)
         }
         mutablePathCosts.value = costs
         mutableLinkStatus.value = CommLinkStatus(
             kind = CommTransportKind.WIFI_AWARE,
             reachability = reachability,
-            statusLabel = RnsPathCostCalculator.formatStatusLabel(reachability, bestCost, activePeers.size),
+            statusLabel = statusLabel,
             peerCount = activePeers.size,
             lastActivityMs = lastActivityMs,
             lastDeliveryMs = lastDeliveryMs,
@@ -680,6 +734,7 @@ internal class AndroidWifiAwareDriver(
     @Volatile private var publisher: PublishDiscoverySession? = null
     @Volatile private var subscriber: SubscribeDiscoverySession? = null
     @Volatile private var stopped = false
+    private val discoveryGeneration = AtomicInteger()
 
     override fun isAvailable(): Boolean {
         if (Build.VERSION.SDK_INT < 29) return false
@@ -694,6 +749,7 @@ internal class AndroidWifiAwareDriver(
     }
 
     override fun start(events: WifiAwareDriver.Events) {
+        val generation = discoveryGeneration.incrementAndGet()
         stopped = false
         val mgr = manager ?: run {
             events.onAvailabilityChanged(false)
@@ -702,7 +758,7 @@ internal class AndroidWifiAwareDriver(
         runCatching {
             mgr.attach(object : AttachCallback() {
                 override fun onAttached(attached: WifiAwareSession) {
-                    if (stopped) {
+                    if (stopped || generation != discoveryGeneration.get()) {
                         attached.close()
                         return
                     }
@@ -712,7 +768,7 @@ internal class AndroidWifiAwareDriver(
                 }
 
                 override fun onAttachFailed() {
-                    events.onAvailabilityChanged(false)
+                    if (generation == discoveryGeneration.get()) events.onAvailabilityChanged(false)
                 }
             }, main)
         }.onFailure { events.onAvailabilityChanged(false) }
@@ -726,15 +782,16 @@ internal class AndroidWifiAwareDriver(
                 .build(),
             object : DiscoverySessionCallback() {
                 override fun onPublishStarted(value: PublishDiscoverySession) {
+                    if (session !== attached) return value.close()
                     publisher = value
                 }
 
                 override fun onSessionTerminated() {
-                    publisher = null
+                    if (session === attached) publisher = null
                 }
 
                 override fun onMessageReceived(peer: PeerHandle, payload: ByteArray) {
-                    if (stopped || payload.size < 5 || payload[0] != MSG_HELLO) return
+                    if (session !== attached || stopped || payload.size < 5 || payload[0] != MSG_HELLO) return
                     val remoteToken = ByteBuffer.wrap(payload, 1, 4).int
                     val useUdp = payload.size >= 6 && payload[5] == 1.toByte()
                     val peerId = registerPeer(peer, remoteToken)
@@ -747,11 +804,12 @@ internal class AndroidWifiAwareDriver(
             SubscribeConfig.Builder().setServiceName(serviceName).build(),
             object : DiscoverySessionCallback() {
                 override fun onSubscribeStarted(value: SubscribeDiscoverySession) {
+                    if (session !== attached) return value.close()
                     subscriber = value
                 }
 
                 override fun onSessionTerminated() {
-                    subscriber = null
+                    if (session === attached) subscriber = null
                 }
 
                 override fun onServiceDiscovered(
@@ -759,20 +817,21 @@ internal class AndroidWifiAwareDriver(
                     info: ByteArray,
                     filter: MutableList<ByteArray>,
                 ) {
-                    if (stopped || info.size != 4) return
+                    if (session !== attached || stopped || info.size != 4) return
                     val remoteToken = ByteBuffer.wrap(info).int
                     val peerId = registerPeer(peer, remoteToken)
                     events.onPeerDiscovered(peerId, remoteToken, rssiDbm = null, isBridgeCandidate = false)
                 }
 
                 override fun onMessageReceived(peer: PeerHandle, payload: ByteArray) {
-                    if (stopped || payload.isEmpty() || payload[0] != MSG_READY) return
+                    if (session !== attached || stopped || payload.isEmpty() || payload[0] != MSG_READY) return
                     val peerId = peerHandles[peer] ?: return
                     val useUdp = payload.size >= 2 && payload[1] == 1.toByte()
                     events.onPeerReady(peerId, useUdp)
                 }
 
                 override fun onServiceLost(peer: PeerHandle, reason: Int) {
+                    if (session !== attached) return
                     val peerId = peerHandles.remove(peer) ?: return
                     peers.remove(peerId)
                     events.onPeerLost(peerId)
@@ -895,6 +954,7 @@ internal class AndroidWifiAwareDriver(
 
     override fun stop() {
         stopped = true
+        discoveryGeneration.incrementAndGet()
         runCatching { publisher?.close() }
         runCatching { subscriber?.close() }
         runCatching { session?.close() }

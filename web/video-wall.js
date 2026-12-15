@@ -300,7 +300,7 @@ export function createVideoWall({ api, context, showSuccess, showError }) {
     protoSelect.value = defaultProto;
     updateUrlVisibility();
     nameInput.value = '';
-    urlInput.value = defaultProto === 'webrtc_iframe' ? 'https://47.238.64.250:8889/cam1/' : '';
+    urlInput.value = defaultProto === 'webrtc_iframe' ? 'https://47.242.62.124:8889/cam1/' : '';
     latInput.value = '';
     lonInput.value = '';
     if (dialog && !dialog.open) dialog.showModal();

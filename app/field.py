@@ -133,6 +133,10 @@ class Field:
                     sign_count BIGINT NOT NULL, created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS field_passkey_person ON field_passkeys(person_id);
+                CREATE TABLE IF NOT EXISTS field_passkey_grants (
+                    code_hash TEXT PRIMARY KEY, person_id TEXT NOT NULL UNIQUE, state_hash TEXT NOT NULL,
+                    credential_id TEXT NOT NULL, expires_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS field_channels (
                     id TEXT PRIMARY KEY, event_id TEXT NOT NULL, name TEXT NOT NULL,
                     kind TEXT NOT NULL CHECK(kind IN ('group','direct')), created_at TEXT NOT NULL
@@ -341,6 +345,7 @@ class Field:
         at = stamp()
         conn.execute("UPDATE field_devices SET revoked_at=? WHERE person_id=? AND revoked_at IS NULL",
                      (at, row["id"]))
+        conn.execute("DELETE FROM field_passkey_grants WHERE person_id=?", (row["id"],))
         token = "pxd-" + secrets.token_urlsafe(32)
         conn.execute("""INSERT INTO field_devices(token_hash,person_id,expires_at,auth_method)
                         VALUES (?,?,?,?)""", (digest(token), row["id"], expiry(7*24*60), auth_method))
@@ -589,6 +594,7 @@ class Field:
                 at = stamp()
                 conn.execute("UPDATE field_invites SET used_at=? WHERE person_id=? AND used_at IS NULL", (at, person_id))
                 conn.execute("UPDATE field_devices SET revoked_at=? WHERE person_id=? AND revoked_at IS NULL", (at, person_id))
+                conn.execute("DELETE FROM field_passkey_grants WHERE person_id=?", (person_id,))
                 from .field_nearby import rotate_revoked_channels
 
                 rotate_revoked_channels(conn, person_id=person_id, reason="device_revoked")
@@ -606,6 +612,7 @@ class Field:
                     conn.execute("INSERT OR IGNORE INTO field_suspensions VALUES (?,?,?)", (person_id, at, user["actor"]))
                     conn.execute("UPDATE field_invites SET used_at=? WHERE person_id=? AND used_at IS NULL", (at, person_id))
                     conn.execute("UPDATE field_devices SET revoked_at=? WHERE person_id=? AND revoked_at IS NULL", (at, person_id))
+                    conn.execute("DELETE FROM field_passkey_grants WHERE person_id=?", (person_id,))
                     conn.execute("DELETE FROM field_passkeys WHERE person_id=?", (person_id,))
                     from .field_nearby import rotate_revoked_channels
 

@@ -240,6 +240,20 @@ class RnsFullIntegrationTest {
                 ),
             )
 
+            integration.setWanOnline(true)
+            assertTrue(integration.isRadiosInStandby)
+            integration.setEmergencyKeepRadiosOn(true)
+            assertFalse(integration.isRadiosInStandby)
+            integration.setUiActive(false)
+            integration.setWanOnline(false)
+            integration.setWanOnline(true)
+            assertFalse(integration.isRadiosInStandby)
+            integration.setEmergencyKeepRadiosOn(false)
+            assertTrue(integration.isRadiosInStandby)
+            integration.setWanOnline(false)
+            assertFalse(integration.isRadiosInStandby)
+            integration.setUiActive(true)
+
             // RNS-04 bridge attaches custom Wi-Fi Aware interface and propagates metrics into RNS-06 topology.
             val handler = object : RnsCustomInterfaceOutboundHandler {
                 override fun onOutboundFrame(interfaceTag: String, frame: ByteArray): Boolean = true

@@ -51,6 +51,16 @@ import kotlinx.coroutines.ensureActive
 import java.time.Instant
 import org.json.JSONObject
 
+/** Keep already posted alerts across an inbox error or cancellation later in the same poll. */
+internal inline fun checkpointFieldAlerts(ids: Set<String>, persist: (Set<String>) -> Unit, poll: () -> Unit) {
+    val previousSize = ids.size
+    try {
+        poll()
+    } finally {
+        if (ids.size != previousSize) persist(ids.toList().takeLast(256).toSet())
+    }
+}
+
 internal data class VoiceWorkspace(
     val client: OpsClient,
     val events: List<JSONObject>,
@@ -241,80 +251,130 @@ class VoiceSessionService : Service() {
         val ids = seen.getStringSet(key, emptySet()).orEmpty().toMutableSet()
         fieldWatcher = scope.launch {
             var channelCursor: String? = null
+            var idleStreak = 0
+            var errorStreak = 0
             while (mutableState.value.workspace === workspace) {
-                try {
-                    val target = workspace.target
-                    if (target != null) {
-                        val updates = try {
-                            val delta = workspace.client.channelChanges(workspace.eventId, target, channelCursor, audio = false)
-                            if (delta == null) workspace.client.channelDispatch(workspace.eventId, target)
-                            else delta.also { channelCursor = it.getString("cursor") }
-                        } catch (error: OpsException) {
-                            if (error.status != 404) throw error
-                            null
-                        }
-                        val field = if (workspace.role == "dispatcher") "incidents" else "instructions"
-                        val notices = updates?.optJSONArray(field)
-                        if (notices != null) for (index in 0 until notices.length()) {
-                            val item = notices.getJSONObject(index)
-                            val id = item.getString("id")
-                            val at = runCatching { java.time.Instant.parse(item.getString("created_at")) }.getOrNull()
-                            if (at == null || at.isBefore(java.time.Instant.now().minusSeconds(20 * 60))) continue
-                            if (item.optBoolean("received") || !ids.add(id)) continue
-                            if (workspace.role == "dispatcher") {
-                                postFieldAlert(id, "频道异常 · " + item.getString("label"),
-                                    workspace.eventId, channelId = target.id, incidentId = id)
-                            } else {
-                                postFieldAlert(id, "收到中台指示", workspace.eventId, instructionId = id)
+                if (networkWatchRegistered && !captionRoute.value.hasNetwork) {
+                    RnsRuntimeService.wan.report(RnsRuntimeService.wan.beginProbe(), false)
+                    delay(20_000)
+                    continue
+                }
+                var changed = false
+                var failed = false
+                val probe = RnsRuntimeService.wan.beginProbe()
+                checkpointFieldAlerts(ids, { seen.edit().putStringSet(key, it).apply() }) {
+                    try {
+                        val target = workspace.target
+                        if (target != null) {
+                            val updates = try {
+                                val delta = workspace.client.channelChanges(workspace.eventId, target, channelCursor, audio = false)
+                                if (delta == null) workspace.client.channelDispatch(workspace.eventId, target)
+                                else delta.also { channelCursor = it.getString("cursor") }
+                            } catch (error: OpsException) {
+                                if (error.status != 404) throw error
+                                null
+                            }
+                            val field = if (workspace.role == "dispatcher") "incidents" else "instructions"
+                            val notices = updates?.optJSONArray(field)
+                            if (notices != null) for (index in 0 until notices.length()) {
+                                val item = notices.getJSONObject(index)
+                                val id = item.getString("id")
+                                val at = runCatching { java.time.Instant.parse(item.getString("created_at")) }.getOrNull()
+                                if (at == null || at.isBefore(java.time.Instant.now().minusSeconds(20 * 60))) continue
+                                if (item.optBoolean("received") || !ids.add(id)) continue
+                                changed = true
+                                if (workspace.role == "dispatcher") {
+                                    postFieldAlert(id, "频道异常 · " + item.getString("label"),
+                                        workspace.eventId, channelId = target.id, incidentId = id)
+                                } else {
+                                    postFieldAlert(id, "收到中台指示", workspace.eventId, instructionId = id)
+                                }
                             }
                         }
-                        seen.edit().putStringSet(key, ids.toList().takeLast(256).toSet()).apply()
-                    }
-                    val payload = workspace.client.inbox(workspace.eventId)
-                    for (index in 0 until payload.getJSONArray("tasks").length()) {
-                        val task = payload.getJSONArray("tasks").getJSONObject(index)
-                        val id = task.getJSONObject("ref").getString("id")
-                        if (id in ids) continue
-                        if (task.optJSONObject("field_response")?.isNull("received_at") != false) {
-                            workspace.client.markReceived(workspace.eventId, id)
+                        val payload = workspace.client.inbox(workspace.eventId)
+                        for (index in 0 until payload.getJSONArray("tasks").length()) {
+                            val task = payload.getJSONArray("tasks").getJSONObject(index)
+                            val id = task.getJSONObject("ref").getString("id")
+                            if (id in ids) continue
+                            if (task.optJSONObject("field_response")?.isNull("received_at") != false) {
+                                workspace.client.markReceived(workspace.eventId, id)
+                            }
+                            if (ids.add(id)) {
+                                changed = true
+                                postFieldAlert(id, "新任务 · " + task.getString("title"), workspace.eventId,
+                                    taskId = id)
+                            }
                         }
-                        if (ids.add(id)) postFieldAlert(id, "新任务 · " + task.getString("title"), workspace.eventId,
-                            taskId = id)
+                        for (index in 0 until payload.getJSONArray("calls").length()) {
+                            val call = payload.getJSONArray("calls").getJSONObject(index)
+                            val id = call.getString("id")
+                            if (ids.add(id)) {
+                                changed = true
+                                postFieldAlert(id, "私呼 · " + call.getString("name"), workspace.eventId,
+                                    channelId = call.getString("channel_id"))
+                            }
+                        }
+                        val assistance = payload.optJSONArray("assistance")
+                        for (index in 0 until (assistance?.length() ?: 0)) {
+                            val report = assistance!!.getJSONObject(index)
+                            val id = report.getString("id")
+                            val subject = report.getJSONObject("subject_ref").getString("id")
+                            if (ids.add(id)) {
+                                changed = true
+                                postFieldAlert(id, "求助 · " + report.optString("speaker", "现场人员"),
+                                    workspace.eventId, taskId = subject)
+                            }
+                        }
+                        val conferences = payload.optJSONArray("conferences")
+                        if (conferences != null) for (index in 0 until conferences.length()) {
+                            val call = conferences.getJSONObject(index)
+                            val id = call.getString("id")
+                            val label = if (call.optString("mode") == "video") "视讯来电" else "语音来电"
+                            if (ids.add(id)) {
+                                changed = true
+                                postFieldAlert(id, "$label · " + call.getString("name"), workspace.eventId,
+                                    channelId = call.getString("channel_id"), conferenceId = id)
+                            }
+                        }
+                        errorStreak = 0
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: OpsException) {
+                        if (error.status == 401) {
+                            RnsRuntimeService.wan.report(probe, false)
+                            leave("绑定已失效，请重新登录")
+                            return@launch
+                        }
+                        failed = true
+                    } catch (_: Exception) {
+                        // The foreground radio connection has its own reconnect state.
+                        failed = true
                     }
-                    for (index in 0 until payload.getJSONArray("calls").length()) {
-                        val call = payload.getJSONArray("calls").getJSONObject(index)
-                        val id = call.getString("id")
-                        if (ids.add(id)) postFieldAlert(id, "私呼 · " + call.getString("name"), workspace.eventId,
-                            channelId = call.getString("channel_id"))
-                    }
-                    val assistance = payload.optJSONArray("assistance")
-                    for (index in 0 until (assistance?.length() ?: 0)) {
-                        val report = assistance!!.getJSONObject(index)
-                        val id = report.getString("id")
-                        val subject = report.getJSONObject("subject_ref").getString("id")
-                        if (ids.add(id)) postFieldAlert(id, "求助 · " + report.optString("speaker", "现场人员"),
-                            workspace.eventId, taskId = subject)
-                    }
-                    val conferences = payload.optJSONArray("conferences")
-                    if (conferences != null) for (index in 0 until conferences.length()) {
-                        val call = conferences.getJSONObject(index)
-                        val id = call.getString("id")
-                        val label = if (call.optString("mode") == "video") "视讯来电" else "语音来电"
-                        if (ids.add(id)) postFieldAlert(id, "$label · " + call.getString("name"), workspace.eventId,
-                            channelId = call.getString("channel_id"), conferenceId = id)
-                    }
-                    seen.edit().putStringSet(key, ids.toList().takeLast(256).toSet()).apply()
-                } catch (error: kotlinx.coroutines.CancellationException) {
-                    throw error
-                } catch (error: OpsException) {
-                    if (error.status == 401) {
-                        leave("绑定已失效，请重新登录")
-                        return@launch
-                    }
-                } catch (_: Exception) {
-                    // The foreground radio connection has its own reconnect state.
                 }
-                delay(6_000)
+                RnsRuntimeService.wan.report(probe, !failed)
+                val nextDelayMs = when {
+                    failed -> {
+                        errorStreak = (errorStreak + 1).coerceAtMost(4)
+                        (10_000L * (1L shl (errorStreak - 1))).coerceAtMost(45_000L)
+                    }
+                    uiOwner != null -> {
+                        idleStreak = 0
+                        6_000L
+                    }
+                    changed -> {
+                        idleStreak = 0
+                        10_000L
+                    }
+                    else -> {
+                        idleStreak = (idleStreak + 1).coerceAtMost(3)
+                        when (idleStreak) {
+                            1 -> 15_000L
+                            2 -> 20_000L
+                            else -> 30_000L
+                        }
+                    }
+                }
+                delay(nextDelayMs)
             }
         }
     }
@@ -424,6 +484,8 @@ class VoiceSessionService : Service() {
                 transportMode = initial.mode,
             )
             handoffJob = scope.launch {
+                // The Activity may have been destroyed while this PTT session remains alive.
+                launch { RnsRuntimeService.wan.online.collect { netMgr.applySettledWan(it) } }
                 netMgr.state.collect { state ->
                     if (generation != activeGeneration) return@collect
                     val current = handoff.currentTransport()
