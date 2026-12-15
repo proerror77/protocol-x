@@ -1,3 +1,4 @@
+import { watchWorkspace } from './workspace-stream.js?v=workspace-sse-1';
 import { createFlightBoard, hasHongKongArrivals } from './flights.js?v=reception-1';
 import { createArrivalDesk } from './arrival-desk.js?v=reception-runtime-1';
 import { createPickupDesk } from './pickup.js?v=reception-1';
@@ -671,36 +672,13 @@ function connectWorkspace({ restart = false } = {}) {
   if (document.hidden || !state.eventId || workspaceWatch) return;
   const controller = new AbortController();
   workspaceWatch = { key, controller };
-  watchWorkspace(state.eventId, controller.signal);
-}
-
-async function watchWorkspace(eventId, signal) {
-  let revision;
-  const active = `/api/events/${encodeURIComponent(eventId)}/workspace/changes`;
-  const options = { watchSignal: signal, silent: true };
-  while (!signal.aborted) {
-    try {
-      const query = revision ? `?after=${encodeURIComponent(revision)}` : '';
-      const change = await api(active + query, {
-        cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
-      });
-      if (typeof change?.revision !== 'string') throw new Error('工作区版本无效');
-      if (revision === change.revision) continue;
-      // Keep the previous revision if the snapshot read fails so the change can be retried.
-      if (await refresh(options)) {
-        revision = change.revision;
-        continue;
-      }
-    } catch (error) {
-      if (signal.aborted || [401, 403].includes(error.status)) {
-        if (!signal.aborted) setConnection(false, '业务会话需要重新连接');
-        break;
-      }
-      // Older deployments and interrupted listeners still support snapshot reads.
-      await refresh(options);
-    }
-    if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, 4000));
-  }
+  const signal = controller.signal;
+  watchWorkspace({
+    url: `/api/events/${encodeURIComponent(state.eventId)}/workspace/changes`,
+    headers: headers(), signal,
+    refresh: () => refresh({ watchSignal: signal, silent: true }),
+    onUnauthorized: () => setConnection(false, '业务会话需要重新连接'),
+  });
 }
 
 setInterval(() => {

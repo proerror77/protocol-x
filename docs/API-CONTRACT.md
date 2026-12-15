@@ -36,7 +36,19 @@ Receipt: `{id,action_type,target_ref,status:"committed",actor,created_at,idempot
 
 ### GET /api/events/{event_id}/workspace/changes
 
-Android 前台以活动工作区的同一身份订阅。初次连接返回 `{revision}`；随后带 `?after=<revision>` 等待已提交的任务、接待卡或活动相关变更，空闲约 20 秒返回同一版本。收到新版本后，App 通过原工作区接口重新获取本人有权读取的视图。PostgreSQL 在提交后发送活动变更信号，本机 SQLite 演示通过数据版本识别提交。订阅暂不可用时自动重试和同步，重新接入后校对工作区。
+Web 工作台和 Android 前台以活动工作区的同一身份订阅。默认响应保持 JSON 长轮询。初次连接返回 `{revision}`；随后带 `?after=<revision>` 等待已提交的任务、接待卡或活动相关变更，空闲约 20 秒返回同一版本。收到新版本后，App 通过原工作区接口重新获取本人有权读取的视图。PostgreSQL 在提交后发送活动变更信号，本机 SQLite 演示通过数据版本识别提交。订阅暂不可用时自动重试和同步，重新接入后校对工作区。
+
+Web 工作台发送 `Accept: text/event-stream` 选择 SSE。身份仍放在请求头。服务端只发送版本提示，业务内容由原工作区接口按当前权限读取。新连接立即收到当前版本，带游标的连接只在版本不同时收到提示。每条提示的 `id` 等于 `data` 中的 `revision`，以空行结束。
+
+```text
+id: 87ecbf445ed7488ba956f08332132edf.1.2
+data: {"revision":"87ecbf445ed7488ba956f08332132edf.1.2"}
+
+```
+
+- 断线续接可用 `Last-Event-ID` 或 `?after=<revision>`，非空请求头优先。版本是不可排序的标记，跨多次提交可合并为一次快照刷新。只有成功应用快照才推进游标。
+- 空闲约 20 秒发送 `: heartbeat` 注释。心跳和版本提示前都会复核身份与活动权限。监听失效或权限变化时关闭流，重连时分别返回 503 或 401/403。客户端收到 401/403 后停止重试。
+- 页面隐藏、活动或身份改变时取消旧连接。旧服务返回 JSON 时继续长轮询。连接中断后约四秒重连，流读取异常或 35 秒未收到完整帧时先用快照及 JSON 订阅校对，再尝试 SSE。
 
 ### POST /api/events/{event_id}/messages
 

@@ -30,8 +30,10 @@ def test_build_local_web(tmp_path, monkeypatch):
     assert (web / "vendor/leaflet/dist/images/marker-icon.png").is_file()
     assert all((web / "vendor" / name / "LICENSE").is_file() for name in hk.PACKAGES)
     assert "47.238.64.250" not in index + (web / "video-wall.js").read_text()
-    for asset in ("app.js", "map-desk.css"):
-        assert f"/static/{asset}?v=field-sync-1" in index
+    assert "/static/map-desk.css?v=field-sync-1" in index
+    assert "/static/app.js?v=workspace-sse-1" in index
+    assert "./workspace-stream.js?v=workspace-sse-1" in (web / "app.js").read_text()
+    assert (web / "workspace-stream.js").read_bytes() == (hk.WEB / "workspace-stream.js").read_bytes()
     for module in ("app.js", "tactical-map.js"):
         assert "./transfer-context.js?v=field-sync-1" in (web / module).read_text()
     assert (web / "transfer-context.js").read_bytes() == (hk.WEB / "transfer-context.js").read_bytes()
