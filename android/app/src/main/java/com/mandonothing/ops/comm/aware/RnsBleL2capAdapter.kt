@@ -54,6 +54,7 @@ internal interface BleL2capDriver : Closeable {
     fun isAvailable(): Boolean
     fun start(events: Events): Boolean
     fun connect(peerId: String, psm: Int, handle: Any?, events: Events): Closeable?
+    fun setLowPowerMode(lowPower: Boolean) {}
     fun stop()
 }
 
@@ -109,6 +110,8 @@ internal class RnsBleL2capAdapter(
     private val bridgeAttached = AtomicBoolean(false)
     @Volatile private var wifiAwareConnected = false
     @Volatile private var wifiAwareAvailable = false
+    @Volatile private var standby = false
+    @Volatile private var powerSaving = false
     @Volatile private var lastActivityMs = 0L
     @Volatile private var lastDeliveryMs = 0L
     @Volatile private var maintenanceFuture: ScheduledFuture<*>? = null
@@ -180,8 +183,29 @@ internal class RnsBleL2capAdapter(
         reconcileFallbackState()
     }
 
+    /** Suspends or resumes BLE fallback (e.g. standby when WAN is healthy). */
+    fun setStandby(enableStandby: Boolean) {
+        if (closed.get() || standby == enableStandby) return
+        standby = enableStandby
+        reconcileFallbackState()
+    }
+
+    /** Adjusts BLE scan/advertise power mode and session probe cadence for background operation. */
+    fun setPowerSaving(lowPower: Boolean) {
+        if (closed.get() || powerSaving == lowPower) return
+        powerSaving = lowPower
+        runCatching { driver.setLowPowerMode(lowPower) }
+        val interval = config.effectiveProbeIntervalMs(powerSaving)
+        sessions.values.forEach { it.updateProbeInterval(interval) }
+        if (radioRunning.get()) {
+            maintenanceFuture?.cancel(false)
+            maintenanceFuture = null
+            startMaintenanceIfNeeded()
+        }
+    }
+
     private fun shouldRunFallback(): Boolean {
-        if (closed.get() || !config.enableBleFallback) return false
+        if (closed.get() || standby || !config.enableBleFallback) return false
         return when (config.bleFallbackPolicy) {
             BleFallbackPolicy.WHEN_WIFI_AWARE_UNAVAILABLE -> !wifiAwareAvailable || !wifiAwareConnected
             BleFallbackPolicy.SIMULTANEOUS_BACKUP -> true
@@ -191,6 +215,7 @@ internal class RnsBleL2capAdapter(
     private fun reconcileFallbackState() {
         val wantActive = shouldRunFallback() && driver.isAvailable()
         if (wantActive && !radioRunning.get()) {
+            runCatching { driver.setLowPowerMode(powerSaving) }
             if (driver.start(driverEvents)) {
                 radioRunning.set(true)
                 attachBridgeIfNeeded()
@@ -204,10 +229,11 @@ internal class RnsBleL2capAdapter(
 
     private fun startMaintenanceIfNeeded() {
         if (maintenanceFuture != null) return
+        val intervalMs = config.effectiveProbeIntervalMs(powerSaving)
         maintenanceFuture = scheduler.scheduleAtFixedRate(
             { runCatching { runMaintenance() } },
-            config.probeIntervalMs.coerceAtLeast(250L),
-            config.probeIntervalMs.coerceAtLeast(250L),
+            intervalMs.coerceAtLeast(250L),
+            intervalMs.coerceAtLeast(250L),
             TimeUnit.MILLISECONDS,
         )
     }
@@ -269,7 +295,7 @@ internal class RnsBleL2capAdapter(
             radio = RnsRadioKind.BLE_L2CAP,
             transport = transport,
             maxFrameBytes = config.maxFrameBytes.coerceAtMost(BLE_MAX_FRAME_BYTES),
-            probeIntervalMs = config.probeIntervalMs,
+            probeIntervalMs = config.effectiveProbeIntervalMs(powerSaving),
             capacity = capacity,
             ioExecutor = ioExecutor,
             scheduler = scheduler,
@@ -458,21 +484,26 @@ internal class RnsBleL2capAdapter(
         val costs = activePeers.map { it.pathCost(now, config.stalePeerTimeoutMs) }.sortedBy { it.cost }
         val bestCost = costs.firstOrNull()
         val reachability = when {
-            closed.get() || !radioRunning.get() -> CommReachability.UNAVAILABLE
+            closed.get() || standby || !radioRunning.get() -> CommReachability.UNAVAILABLE
             activePeers.isNotEmpty() -> CommReachability.CONNECTED
             else -> CommReachability.DISCOVERING
+        }
+        val statusLabel = if (standby && !closed.get()) {
+            "公网在线 · 省电待机"
+        } else {
+            RnsPathCostCalculator.formatStatusLabel(
+                reachability = reachability,
+                bestCost = bestCost,
+                peerCount = activePeers.size,
+                fallbackActive = bridgeAttached.get(),
+            )
         }
         val fallbackActive = bridgeAttached.get()
         mutablePathCosts.value = costs
         mutableLinkStatus.value = CommLinkStatus(
             kind = CommTransportKind.BLE_L2CAP,
             reachability = reachability,
-            statusLabel = RnsPathCostCalculator.formatStatusLabel(
-                reachability = reachability,
-                bestCost = bestCost,
-                peerCount = activePeers.size,
-                fallbackActive = fallbackActive,
-            ),
+            statusLabel = statusLabel,
             peerCount = activePeers.size,
             lastActivityMs = lastActivityMs,
             lastDeliveryMs = lastDeliveryMs,
@@ -516,6 +547,8 @@ internal class AndroidBleL2capDriver(
     private val context: Context,
     serviceUuid: UUID,
     private val localDeviceToken: Int,
+    private val burstScanDurationMs: Long = 15_000L,
+    private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(),
 ) : BleL2capDriver {
 
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
@@ -523,8 +556,11 @@ internal class AndroidBleL2capDriver(
     private val io = Executors.newCachedThreadPool()
 
     @Volatile private var stopped = false
+    @Volatile private var lowPowerMode = false
+    @Volatile private var advertisePayload: ByteArray? = null
     @Volatile private var serverSocket: BluetoothServerSocket? = null
     @Volatile private var activeEvents: BleL2capDriver.Events? = null
+    @Volatile private var downgradeFuture: ScheduledFuture<*>? = null
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
@@ -565,38 +601,74 @@ internal class AndroidBleL2capDriver(
         return granted && runCatching { bt.isEnabled }.getOrDefault(false)
     }
 
+    @Synchronized
+    override fun setLowPowerMode(lowPower: Boolean) {
+        if (lowPowerMode == lowPower) return
+        lowPowerMode = lowPower
+        if (!stopped && serverSocket != null) {
+            runCatching { startScanProfile() }.onFailure { activeEvents?.onRadioStopped() }
+        }
+    }
+
+    // Every transition to foreground uses a bounded discovery burst. Never restart
+    // advertising from a delayed callback belonging to a previous socket.
+    private fun startScanProfile() {
+        downgradeFuture?.cancel(false)
+        downgradeFuture = null
+        val lowPower = lowPowerMode || burstScanDurationMs <= 0L
+        applyRadioPowerProfile(lowPower)
+        if (!lowPower) {
+            val server = serverSocket
+            downgradeFuture = scheduler.schedule({
+                synchronized(this) {
+                    if (!stopped && serverSocket === server && !lowPowerMode) {
+                        runCatching { applyRadioPowerProfile(true) }.onFailure { activeEvents?.onRadioStopped() }
+                    }
+                }
+            }, burstScanDurationMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun applyRadioPowerProfile(lowPower: Boolean) {
+        val bt = checkNotNull(adapter)
+        val advertiser = checkNotNull(bt.bluetoothLeAdvertiser)
+        val scanner = checkNotNull(bt.bluetoothLeScanner)
+        val bytes = checkNotNull(advertisePayload)
+        val advMode = if (lowPower) AdvertiseSettings.ADVERTISE_MODE_LOW_POWER else AdvertiseSettings.ADVERTISE_MODE_BALANCED
+        val scanMode = if (lowPower) ScanSettings.SCAN_MODE_LOW_POWER else ScanSettings.SCAN_MODE_BALANCED
+        runCatching { scanner.stopScan(scanCallback) }
+        runCatching { advertiser.stopAdvertising(advertiseCallback) }
+        advertiser.startAdvertising(
+            AdvertiseSettings.Builder().setAdvertiseMode(advMode).setConnectable(true).build(),
+            AdvertiseData.Builder().addServiceData(service, bytes).build(),
+            advertiseCallback,
+        )
+        scanner.startScan(
+            listOf(ScanFilter.Builder().setServiceData(service, byteArrayOf()).build()),
+            ScanSettings.Builder().setScanMode(scanMode).build(),
+            scanCallback,
+        )
+    }
+
+    @Synchronized
     override fun start(events: BleL2capDriver.Events): Boolean {
         if (Build.VERSION.SDK_INT < 29) return false
         val bt = adapter ?: return false
-        val advertiser = bt.bluetoothLeAdvertiser ?: return false
-        val scanner = bt.bluetoothLeScanner ?: return false
         stopped = false
         activeEvents = events
         return runCatching {
             val server = bt.listenUsingInsecureL2capChannel()
             serverSocket = server
-            val bytes = ByteBuffer.allocate(6)
+            advertisePayload = ByteBuffer.allocate(6)
                 .putInt(localDeviceToken)
                 .putShort(server.psm.toShort())
                 .array()
-            advertiser.startAdvertising(
-                AdvertiseSettings.Builder()
-                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                    .setConnectable(true)
-                    .build(),
-                AdvertiseData.Builder().addServiceData(service, bytes).build(),
-                advertiseCallback,
-            )
-            scanner.startScan(
-                listOf(ScanFilter.Builder().setServiceData(service, byteArrayOf()).build()),
-                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
-                scanCallback,
-            )
+            startScanProfile()
             io.execute {
                 var inboundSeq = 0
                 while (!stopped && !Thread.currentThread().isInterrupted) {
                     val accepted = runCatching { server.accept() }.getOrNull() ?: break
-                    if (stopped) {
+                    if (stopped || serverSocket !== server) {
                         runCatching { accepted.close() }
                         break
                     }
@@ -620,13 +692,14 @@ internal class AndroidBleL2capDriver(
 
     override fun connect(peerId: String, psm: Int, handle: Any?, events: BleL2capDriver.Events): Closeable? {
         if (Build.VERSION.SDK_INT < 29) return null
+        val server = serverSocket ?: return null
         val device = handle as? BluetoothDevice ?: return null
         val socket: BluetoothSocket = runCatching { device.createInsecureL2capChannel(psm) }.getOrNull() ?: return null
         io.execute {
             val ok = runCatching { socket.connect() }.isSuccess
-            if (!ok || stopped) {
+            if (!ok || stopped || serverSocket !== server) {
                 runCatching { socket.close() }
-                if (!stopped) events.onConnectFailed(peerId)
+                if (!stopped && serverSocket === server) events.onConnectFailed(peerId)
             } else {
                 events.onOutboundConnected(
                     peerId,
@@ -637,18 +710,23 @@ internal class AndroidBleL2capDriver(
         return socket
     }
 
+    @Synchronized
     override fun stop() {
         stopped = true
         activeEvents = null
+        downgradeFuture?.cancel(false)
+        downgradeFuture = null
         val bt = adapter
         runCatching { bt?.bluetoothLeScanner?.stopScan(scanCallback) }
         runCatching { bt?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback) }
         runCatching { serverSocket?.close() }
         serverSocket = null
+        advertisePayload = null
     }
 
     override fun close() {
         stop()
         io.shutdownNow()
+        scheduler.shutdownNow()
     }
 }

@@ -110,6 +110,7 @@ internal class DefaultCommGateway(
 
     override fun setUiActive(active: Boolean) {
         uiActive = active
+        RnsRuntimeService.setUiActive(active)
         if (active) {
             RnsRuntimeService.activeIntegration?.pollMultiHopTelemetry()
         }
@@ -340,6 +341,8 @@ internal class DefaultCommGateway(
         val topo = topologyDiagnostics.snapshot.value
         val netMgrState = networkManager.state.value
         return buildString {
+            val mode = if (RnsRuntimeService.emergencyKeepRadiosOn) "应急全开" else "常规省电"
+            appendLine("省电策略  $mode")
             appendLine("可达组员  ${state.reachablePeerCount}")
             netMgrState.selectedRoute?.let { appendLine("当前路由  ${it.transportKind.displayName}") }
             appendLine("Wi-Fi Aware  ${wifi?.statusLabel ?: "未启用"} · ${wifi?.peerCount ?: 0} 人")
@@ -355,6 +358,7 @@ internal class DefaultCommGateway(
 
     fun updateServerConnectivity(hasInternet: Boolean, validatedInternet: Boolean, serverReachable: Boolean) {
         val current = mutableNetworkState.value
+        RnsRuntimeService.setWanOnline(hasInternet && validatedInternet && serverReachable)
         if (current.hasInternet == hasInternet &&
             current.validatedInternet == validatedInternet &&
             current.serverReachable == serverReachable

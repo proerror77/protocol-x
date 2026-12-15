@@ -241,7 +241,15 @@ class VoiceSessionService : Service() {
         val ids = seen.getStringSet(key, emptySet()).orEmpty().toMutableSet()
         fieldWatcher = scope.launch {
             var channelCursor: String? = null
+            var idleStreak = 0
+            var errorStreak = 0
             while (mutableState.value.workspace === workspace) {
+                if (networkWatchRegistered && !captionRoute.value.hasNetwork) {
+                    delay(20_000)
+                    continue
+                }
+                var changed = false
+                var failed = false
                 try {
                     val target = workspace.target
                     if (target != null) {
@@ -261,6 +269,7 @@ class VoiceSessionService : Service() {
                             val at = runCatching { java.time.Instant.parse(item.getString("created_at")) }.getOrNull()
                             if (at == null || at.isBefore(java.time.Instant.now().minusSeconds(20 * 60))) continue
                             if (item.optBoolean("received") || !ids.add(id)) continue
+                            changed = true
                             if (workspace.role == "dispatcher") {
                                 postFieldAlert(id, "频道异常 · " + item.getString("label"),
                                     workspace.eventId, channelId = target.id, incidentId = id)
@@ -268,7 +277,6 @@ class VoiceSessionService : Service() {
                                 postFieldAlert(id, "收到中台指示", workspace.eventId, instructionId = id)
                             }
                         }
-                        seen.edit().putStringSet(key, ids.toList().takeLast(256).toSet()).apply()
                     }
                     val payload = workspace.client.inbox(workspace.eventId)
                     for (index in 0 until payload.getJSONArray("tasks").length()) {
@@ -278,32 +286,47 @@ class VoiceSessionService : Service() {
                         if (task.optJSONObject("field_response")?.isNull("received_at") != false) {
                             workspace.client.markReceived(workspace.eventId, id)
                         }
-                        if (ids.add(id)) postFieldAlert(id, "新任务 · " + task.getString("title"), workspace.eventId,
-                            taskId = id)
+                        if (ids.add(id)) {
+                            changed = true
+                            postFieldAlert(id, "新任务 · " + task.getString("title"), workspace.eventId,
+                                taskId = id)
+                        }
                     }
                     for (index in 0 until payload.getJSONArray("calls").length()) {
                         val call = payload.getJSONArray("calls").getJSONObject(index)
                         val id = call.getString("id")
-                        if (ids.add(id)) postFieldAlert(id, "私呼 · " + call.getString("name"), workspace.eventId,
-                            channelId = call.getString("channel_id"))
+                        if (ids.add(id)) {
+                            changed = true
+                            postFieldAlert(id, "私呼 · " + call.getString("name"), workspace.eventId,
+                                channelId = call.getString("channel_id"))
+                        }
                     }
                     val assistance = payload.optJSONArray("assistance")
                     for (index in 0 until (assistance?.length() ?: 0)) {
                         val report = assistance!!.getJSONObject(index)
                         val id = report.getString("id")
                         val subject = report.getJSONObject("subject_ref").getString("id")
-                        if (ids.add(id)) postFieldAlert(id, "求助 · " + report.optString("speaker", "现场人员"),
-                            workspace.eventId, taskId = subject)
+                        if (ids.add(id)) {
+                            changed = true
+                            postFieldAlert(id, "求助 · " + report.optString("speaker", "现场人员"),
+                                workspace.eventId, taskId = subject)
+                        }
                     }
                     val conferences = payload.optJSONArray("conferences")
                     if (conferences != null) for (index in 0 until conferences.length()) {
                         val call = conferences.getJSONObject(index)
                         val id = call.getString("id")
                         val label = if (call.optString("mode") == "video") "视讯来电" else "语音来电"
-                        if (ids.add(id)) postFieldAlert(id, "$label · " + call.getString("name"), workspace.eventId,
-                            channelId = call.getString("channel_id"), conferenceId = id)
+                        if (ids.add(id)) {
+                            changed = true
+                            postFieldAlert(id, "$label · " + call.getString("name"), workspace.eventId,
+                                channelId = call.getString("channel_id"), conferenceId = id)
+                        }
                     }
-                    seen.edit().putStringSet(key, ids.toList().takeLast(256).toSet()).apply()
+                    if (changed) {
+                        seen.edit().putStringSet(key, ids.toList().takeLast(256).toSet()).apply()
+                    }
+                    errorStreak = 0
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
                 } catch (error: OpsException) {
@@ -311,10 +334,35 @@ class VoiceSessionService : Service() {
                         leave("绑定已失效，请重新登录")
                         return@launch
                     }
+                    failed = true
                 } catch (_: Exception) {
                     // The foreground radio connection has its own reconnect state.
+                    failed = true
                 }
-                delay(6_000)
+                RnsRuntimeService.setWanOnline(!failed && captionRoute.value.validatedInternet)
+                val nextDelayMs = when {
+                    failed -> {
+                        errorStreak = (errorStreak + 1).coerceAtMost(4)
+                        (10_000L * (1L shl (errorStreak - 1))).coerceAtMost(45_000L)
+                    }
+                    uiOwner != null -> {
+                        idleStreak = 0
+                        6_000L
+                    }
+                    changed -> {
+                        idleStreak = 0
+                        10_000L
+                    }
+                    else -> {
+                        idleStreak = (idleStreak + 1).coerceAtMost(3)
+                        when (idleStreak) {
+                            1 -> 15_000L
+                            2 -> 20_000L
+                            else -> 30_000L
+                        }
+                    }
+                }
+                delay(nextDelayMs)
             }
         }
     }

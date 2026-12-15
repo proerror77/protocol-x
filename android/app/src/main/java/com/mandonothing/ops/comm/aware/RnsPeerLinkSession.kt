@@ -59,18 +59,34 @@ internal class RnsPeerLinkSession(
     private val closed = AtomicBoolean(false)
     private val writeLock = Any()
     @Volatile private var probeFuture: ScheduledFuture<*>? = null
+    @Volatile private var currentProbeIntervalMs: Long = probeIntervalMs
 
     fun start() {
         if (closed.get()) return
-        if (probeIntervalMs > 0L) {
-            probeFuture = scheduler.scheduleAtFixedRate(
+        scheduleProbe(currentProbeIntervalMs)
+        ioExecutor.execute { readLoop() }
+    }
+
+    /** Dynamically adjusts the RTT PING cadence (e.g. slower when backgrounded to save battery). */
+    fun updateProbeInterval(newIntervalMs: Long) {
+        if (closed.get() || newIntervalMs == currentProbeIntervalMs) return
+        currentProbeIntervalMs = newIntervalMs
+        scheduleProbe(newIntervalMs)
+    }
+
+    @Synchronized
+    private fun scheduleProbe(intervalMs: Long) {
+        probeFuture?.cancel(false)
+        probeFuture = if (intervalMs > 0L && !closed.get()) {
+            scheduler.scheduleAtFixedRate(
                 { runCatching { sendPing() } },
-                probeIntervalMs.coerceAtMost(250L),
-                probeIntervalMs,
+                intervalMs.coerceAtMost(250L),
+                intervalMs,
                 TimeUnit.MILLISECONDS,
             )
+        } else {
+            null
         }
-        ioExecutor.execute { readLoop() }
     }
 
     fun sendFrame(payload: ByteArray): Boolean {

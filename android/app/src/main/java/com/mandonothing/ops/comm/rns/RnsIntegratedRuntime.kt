@@ -176,6 +176,20 @@ internal class RnsAwareIntegrationController(
     var awareCoordinator: RnsAwareTransportCoordinator? = null
         private set
 
+    private val activeLinkConfig: RnsLinkConfig = RnsLinkConfig.mobilePowerSaving()
+
+    @Volatile
+    private var wanOnline: Boolean = false
+
+    @Volatile
+    private var uiActive: Boolean = true
+
+    @Volatile
+    private var emergencyKeepRadiosOn: Boolean = false
+
+    val isRadiosInStandby: Boolean
+        get() = wanOnline && activeLinkConfig.suspendRadiosWhenWanOnline && !emergencyKeepRadiosOn
+
     private var eventForwardJob: Job? = null
 
     init {
@@ -225,7 +239,7 @@ internal class RnsAwareIntegrationController(
             .digest("${config.accountKey}|${config.actorId}|${config.channelId}".toByteArray(Charsets.UTF_8))
         val localToken = ByteBuffer.wrap(tokenBytes).int
 
-        val linkConfig = RnsLinkConfig()
+        val linkConfig = activeLinkConfig
         val wifiAdapter = RnsWifiAwareAdapter.create(
             context = context,
             bridge = bridgeConnector,
@@ -238,17 +252,47 @@ internal class RnsAwareIntegrationController(
             bridge = bridgeConnector,
             localDeviceToken = localToken,
             config = linkConfig,
-            driver = AndroidBleL2capDriver(context, group.radioUuid, localToken),
+            driver = AndroidBleL2capDriver(
+                context = context,
+                serviceUuid = group.radioUuid,
+                localDeviceToken = localToken,
+                burstScanDurationMs = linkConfig.bleBurstScanDurationMs,
+            ),
             ifacGuard = ifacGuard,
         )
         val coord = RnsAwareTransportCoordinator(wifiAdapter, bleAdapter, scope = scope)
         bridgeConnector.bindCoordinator(coord)
         awareCoordinator = coord
+        coord.setStandby(isRadiosInStandby)
+        coord.setPowerSaving(!uiActive)
         coord.start()
     }
 
+    /** Updates WAN reachability so local radios enter standby while WAN is healthy. */
+    fun setWanOnline(online: Boolean) {
+        if (wanOnline == online) return
+        wanOnline = online
+        if (activeLinkConfig.suspendRadiosWhenWanOnline) {
+            awareCoordinator?.setStandby(isRadiosInStandby)
+        }
+    }
+
+    /** Overrides WAN standby so field staff can pre-warm Wi-Fi Aware & BLE before entering dead zones. */
+    fun setEmergencyKeepRadiosOn(enabled: Boolean) {
+        if (emergencyKeepRadiosOn == enabled) return
+        emergencyKeepRadiosOn = enabled
+        awareCoordinator?.setStandby(isRadiosInStandby)
+    }
+
+    /** Updates foreground/background state to slow down radio probes & BLE scanning in background. */
+    fun setUiActive(active: Boolean) {
+        if (uiActive == active) return
+        uiActive = active
+        awareCoordinator?.setPowerSaving(!active)
+    }
+
     fun pollMultiHopTelemetry() {
-        if (!engine.isAvailable) return
+        if (!engine.isAvailable || isRadiosInStandby) return
         val telemetry = runCatching { engine.multiHopTelemetry() }.getOrNull() ?: return
         topologyDiagnostics.ingestCoreTelemetry(telemetry)
     }

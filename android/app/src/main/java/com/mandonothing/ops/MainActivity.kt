@@ -1742,6 +1742,12 @@ class MainActivity : Activity() {
         val actions = mutableListOf<Pair<String, () -> Unit>>("活动记录" to { openRecords() })
         if (radio?.kind == "group" && client?.bound == true) {
             actions.add("通信诊断" to { showNearbyDiagnostics() })
+            val powerModeLabel = if (RnsRuntimeService.loadPowerMode(this)) {
+                "应急全开"
+            } else {
+                "常规省电"
+            }
+            actions.add("离线省电策略 · $powerModeLabel" to { chooseRadioPowerMode() })
         }
         val previous = groupBeforeDirect
         if (client?.fieldEnabled == true) {
@@ -3975,9 +3981,28 @@ class MainActivity : Activity() {
         channelSendStatus.visibility = View.VISIBLE
     }
 
+    private fun chooseRadioPowerMode(onChanged: (() -> Unit)? = null) {
+        val currentEmergency = RnsRuntimeService.loadPowerMode(this)
+        val options = arrayOf(
+            "常规省电（推荐）\n公网在线时休眠 Wi-Fi Aware / 蓝牙，断网自动拉起",
+            "应急全开\n公网在线时也保持附近通信可用",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("离线射频省电策略")
+            .setSingleChoiceItems(options, if (currentEmergency) 1 else 0) { dialog, which ->
+                val emergency = which == 1
+                RnsRuntimeService.setEmergencyKeepRadiosOn(this, emergency)
+                onChanged?.invoke()
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun showNearbyDiagnostics() {
         val panel = text("", 15, INK).apply { setPadding(dp(24), dp(12), dp(24), dp(20)) }
         val shown = AlertDialog.Builder(this).setTitle("通信诊断").setView(panel)
+            .setNeutralButton("切换省电策略", null)
             .setPositiveButton("关闭", null).create()
         fun update() {
             panel.text = commGateway.formatDiagnostics { millis ->
@@ -3985,6 +4010,9 @@ class MainActivity : Activity() {
             }
         }
         shown.show()
+        shown.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            chooseRadioPowerMode(onChanged = ::update)
+        }
         update()
         val refresh = scope.launch {
             commGateway.networkState.collect { update() }

@@ -53,6 +53,9 @@ internal data class RnsLinkConfig(
     val suppressTtlMs: Long = 12_000L,
     val ndpRequestTimeoutMs: Long = 12_000L,
     val probeIntervalMs: Long = 5_000L,
+    val backgroundProbeIntervalMs: Long = 30_000L,
+    val bleBurstScanDurationMs: Long = 15_000L,
+    val suspendRadiosWhenWanOnline: Boolean = true,
     val preemptionScoreMargin: Double = 15.0,
     val enableBleFallback: Boolean = true,
     val bleFallbackPolicy: BleFallbackPolicy = BleFallbackPolicy.WHEN_WIFI_AWARE_UNAVAILABLE,
@@ -66,6 +69,12 @@ internal data class RnsLinkConfig(
         require(maxFrameBytes >= 512) { "maxFrameBytes must be >= 512" }
     }
 
+    fun effectiveProbeIntervalMs(background: Boolean): Long = when {
+        probeIntervalMs <= 0L -> 0L
+        background -> backgroundProbeIntervalMs.coerceAtLeast(probeIntervalMs)
+        else -> probeIntervalMs
+    }
+
     fun maxLinksFor(radio: RnsRadioKind): Int = when (radio) {
         RnsRadioKind.WIFI_AWARE -> maxActiveWifiAwareLinks
         RnsRadioKind.BLE_L2CAP -> maxActiveBleLinks
@@ -75,6 +84,18 @@ internal data class RnsLinkConfig(
         /** Matches personal-rns `MAX_NDP_PEERS` (replaces legacy `MAX_LINKS = 3`). */
         const val DEFAULT_MAX_WIFI_AWARE_LINKS = 8
         const val DEFAULT_MAX_BLE_LINKS = 6
+
+        /** Power-optimized mobile defaults: caps concurrent radio links and slows idle probes. */
+        fun mobilePowerSaving(): RnsLinkConfig = RnsLinkConfig(
+            maxActiveWifiAwareLinks = 4,
+            maxActiveBleLinks = 3,
+            peerRotationIntervalMs = 120_000L,
+            stalePeerTimeoutMs = 60_000L,
+            probeIntervalMs = 15_000L,
+            backgroundProbeIntervalMs = 30_000L,
+            bleBurstScanDurationMs = 15_000L,
+            suspendRadiosWhenWanOnline = true,
+        )
     }
 }
 
