@@ -69,6 +69,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="${protocolXPasskeyHost}" android:path="/activate" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="protocolx" android:host="passkey-callback" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

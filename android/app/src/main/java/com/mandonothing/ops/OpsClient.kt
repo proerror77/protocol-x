@@ -38,6 +38,10 @@ internal class OpsClient(address: String, private val accessCode: String, allowL
                 if (invite != null) put("invite_code", invite)
             })
 
+    suspend fun exchangePasskeyHandoff(code: String, verifier: String) =
+        request("/api/field/passkeys/handoff/exchange", JSONObject().put("code", code)
+            .put("state", FieldPasskey.handoffState(verifier)).put("verifier", verifier))
+
     suspend fun sharePosition(eventId: String, fix: PositionFix) {
         check(bound && origin.startsWith("https://") && eventId.isNotBlank())
         val body = fix.confirmedBody(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos())

@@ -1,6 +1,10 @@
 package com.mandonothing.ops
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import java.security.SecureRandom
+import java.util.Base64
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CreatePublicKeyCredentialResponse
 import androidx.credentials.CredentialManager
@@ -34,6 +38,29 @@ import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentia
 import org.json.JSONObject
 
 internal object FieldPasskey {
+    private val handoffCode = Regex("[A-Za-z0-9_-]{22,128}")
+    private val handoffVerifier = Regex("[A-Za-z0-9_-]{43}")
+
+    fun canUseBrowser(origin: String) = origin == "https://${BuildConfig.PASSKEY_HOST}"
+
+    fun handoffState(verifier: String) = "v2_" + fingerprint(verifier)
+
+    fun acceptsCallback(code: String?, state: String?, verifier: String, ageMs: Long): Boolean =
+        ageMs in 0L..300_000L && code != null && handoffCode.matches(code) &&
+            handoffVerifier.matches(verifier) && state == handoffState(verifier)
+
+    fun launchWebAuth(activity: Activity, invite: String?, saveVerifier: (String) -> Unit) {
+        val verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(
+            ByteArray(32).also { SecureRandom().nextBytes(it) },
+        )
+        val uri = Uri.Builder().scheme("https").authority(BuildConfig.PASSKEY_HOST).path("/passkey/auth")
+            .appendQueryParameter("mode", if (invite == null) "login" else "register")
+            .appendQueryParameter("state", handoffState(verifier))
+            .fragment(invite).build()
+        saveVerifier(verifier)
+        activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+    }
+
     suspend fun signIn(activity: Activity, service: OpsClient, invite: String? = null): JSONObject? {
         val manager = CredentialManager.create(activity)
         val challenge = service.passkeyOptions(invite)
