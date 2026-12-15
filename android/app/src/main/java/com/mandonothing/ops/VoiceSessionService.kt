@@ -351,7 +351,7 @@ class VoiceSessionService : Service() {
                         failed = true
                     }
                 }
-                RnsRuntimeService.wan.report(probe, !failed && captionRoute.value.validatedInternet)
+                RnsRuntimeService.wan.report(probe, !failed)
                 val nextDelayMs = when {
                     failed -> {
                         errorStreak = (errorStreak + 1).coerceAtMost(4)

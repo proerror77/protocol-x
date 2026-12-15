@@ -87,6 +87,7 @@ internal class DefaultCommGateway(
     private fun observeRnsRuntime() {
         scope.launch {
             launch { RnsRuntimeService.wan.online.collect { publishNetworkAndMessages() } }
+            launch { RnsRuntimeService.wan.serverReachable.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.awareNetworkState.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.awareDiagnostics.collect { publishNetworkAndMessages() } }
             launch { RnsRuntimeService.snapshot.collect { publishNetworkAndMessages() } }
@@ -361,7 +362,7 @@ internal class DefaultCommGateway(
         val current = mutableNetworkState.value
         if (observeNearby) {
             val wan = RnsRuntimeService.wan
-            wan.report(wan.beginProbe(), hasInternet && validatedInternet && serverReachable)
+            wan.report(wan.beginProbe(), serverReachable)
             return
         }
         if (current.hasInternet == hasInternet &&
@@ -376,7 +377,7 @@ internal class DefaultCommGateway(
     private fun publishNetworkAndMessages(
         hasInternet: Boolean = if (observeNearby) RnsRuntimeService.wan.online.value else mutableNetworkState.value.hasInternet,
         validatedInternet: Boolean = if (observeNearby) hasInternet else mutableNetworkState.value.validatedInternet,
-        serverReachable: Boolean = if (observeNearby) hasInternet else mutableNetworkState.value.serverReachable,
+        serverReachable: Boolean = if (observeNearby) RnsRuntimeService.wan.serverReachable.value else mutableNetworkState.value.serverReachable,
     ) {
         val currentScope = activeScope
         val cred = currentCredential(currentScope)
@@ -463,7 +464,8 @@ internal class DefaultCommGateway(
             RnsNetworkInputs(
                 hasInternet = state.hasInternet,
                 validatedInternet = state.validatedInternet,
-                serverReachable = state.serverReachable,
+                // An Ops response enables polling immediately, but cannot promote PTT by itself.
+                serverReachable = state.serverReachable && (!observeNearby || state.validatedInternet),
                 lanRnsAvailable = rnsStatus?.reachability == CommReachability.CONNECTED,
                 lanRnsRttMs = topo.bestLinkRttMs,
                 lanRnsPeerCount = maxOf(rnsStatus?.peerCount ?: 0, topo.reachableDestinations),
@@ -474,7 +476,7 @@ internal class DefaultCommGateway(
                 rnsMeshStatus = rnsStatus,
                 topology = topo,
             ),
-            settledWan = observeNearby && state.serverReachable,
+            settledWan = observeNearby && state.validatedInternet && state.serverReachable,
         )
     }
 

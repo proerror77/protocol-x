@@ -60,6 +60,41 @@ class RnsWanHealthTest {
     }
 
     @Test
+    fun privateOpsRemainsPollableWithoutValidationOrRegisteredCallback() = runTest {
+        var standby = false
+        val wan = RnsWanHealth { standby = it }
+        // The service also starts in this state if callback registration fails.
+        wan.networkChanged(this, false)
+        wan.report(wan.beginProbe(), true)
+        advanceTimeBy(2_000)
+        assertTrue(wan.serverReachable.value)
+        assertFalse(wan.online.value)
+        assertFalse(standby)
+
+        // Same network gains validation. Do not wait for a second inbox poll.
+        wan.validationChanged(true)
+        assertTrue(wan.serverReachable.value)
+        assertFalse(wan.online.value)
+        advanceTimeBy(1_501)
+        assertTrue(wan.online.value)
+        assertTrue(standby)
+        wan.validationChanged(false)
+        assertTrue(wan.serverReachable.value)
+        assertFalse(wan.online.value)
+        assertFalse(standby)
+
+        val stale = wan.beginProbe()
+        wan.networkChanged(this, false)
+        wan.report(stale, true)
+        assertFalse(wan.serverReachable.value)
+        wan.report(wan.beginProbe(), true)
+        assertTrue(wan.serverReachable.value)
+        wan.report(wan.beginProbe(), false)
+        assertFalse(wan.serverReachable.value)
+        assertFalse(standby)
+    }
+
+    @Test
     fun postedAlertsAreCheckpointedEvenWhenTheRemainingInboxFailsOrCancels() {
         for (failure in listOf(IllegalStateException("inbox"), CancellationException())) {
             val ids = linkedSetOf("old")

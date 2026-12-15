@@ -11,6 +11,9 @@ import kotlinx.coroutines.launch
 internal class RnsWanHealth(
     private val standby: (Boolean) -> Unit,
 ) {
+    // A private Ops endpoint can be reachable without Android validating public Internet.
+    private val ops = MutableStateFlow(false)
+    val serverReachable = ops.asStateFlow()
     private val status = MutableStateFlow(false)
     val online = status.asStateFlow()
     private var monitor: CoroutineScope? = null
@@ -26,14 +29,26 @@ internal class RnsWanHealth(
         validated = valid
         // A response from the previous network must never restore its route.
         lastApplied = ++sequence
+        ops.value = false
         disconnect()
+    }
+
+    /** A capability change on the same network does not invalidate its HTTP result. */
+    fun validationChanged(valid: Boolean) {
+        validated = valid
+        updateRoute()
     }
 
     fun report(probe: Long, reachable: Boolean) {
         if (probe <= lastApplied) return
         lastApplied = probe
+        ops.value = reachable
+        updateRoute()
+    }
+
+    private fun updateRoute() {
         val scope = monitor
-        if (!reachable || (scope != null && !validated)) {
+        if (!ops.value || (scope != null && !validated)) {
             disconnect()
             return
         }

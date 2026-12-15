@@ -78,7 +78,10 @@ class RnsRuntimeService : Service() {
             serviceScope.launch {
                 if (currentNetwork != network) return@launch
                 val valid = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                if (valid != networkValidated) setNetworkValidated(valid)
+                if (valid != networkValidated) {
+                    networkValidated = valid
+                    wan.validationChanged(valid)
+                }
             }
         }
     }
