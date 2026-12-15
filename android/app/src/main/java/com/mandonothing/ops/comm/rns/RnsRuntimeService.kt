@@ -15,9 +15,12 @@ import android.net.NetworkCapabilities
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
+import com.mandonothing.ops.comm.CommTransportKind
 import com.mandonothing.ops.MainActivity
 import com.mandonothing.ops.comm.CommNetworkState
 import com.mandonothing.ops.comm.aware.RnsAwareDiagnosticsSnapshot
+import com.mandonothing.ops.comm.aware.RnsAwareTransportCoordinator
 import com.mandonothing.ops.comm.network.RnsTopologyDiagnostics
 import com.mandonothing.ops.comm.ptt.RnsPttTransportBridge
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +36,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Android Foreground Service owning the RNS / LXMF node lifecycle across Activity recreations
@@ -51,6 +58,9 @@ class RnsRuntimeService : Service() {
     private var maintenanceJob: Job? = null
     private var stateForwardJob: Job? = null
     private var foreground = false
+    private val startupLock = Mutex()
+    private var startupJob: Job? = null
+    private var radioForwardJob: Job? = null
 
     // This service can outlive both the Activity and the voice service. Loss of the
     // validated default network must wake nearby radios even when neither is polling.
@@ -139,31 +149,65 @@ class RnsRuntimeService : Service() {
         }
 
         if (!promoteToForeground()) {
+            reportStartup(RnsStartup(RnsStage.SERVICE, "无法启动前台服务"))
             stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        val config = intent?.let(::readConfigFromIntent)
-        val started = serviceScope.launch(Dispatchers.IO) {
-            val ok = if (config != null) coordinator.start(config) else coordinator.restoreIfConfigured()
-            val activeCfg = config ?: coordinator.currentConfig()
-            if (ok && activeCfg != null) {
-                integrationController.setUiActive(uiActive)
-                integrationController.setEmergencyKeepRadiosOn(emergencyKeepRadiosOn)
-                integrationController.setWanOnline(wan.online.value)
-                runCatching {
-                    integrationController.startAndroidRadios(applicationContext, activeCfg, serviceScope)
+        startupJob?.cancel()
+        resetRadioForwarding()
+        val started = serviceScope.launch {
+            startupLock.withLock {
+                withContext(Dispatchers.IO) {
+                    initializeRns(
+                        coordinator,
+                        loadConfig = {
+                            // Each core start replaces the native node. Its old radio bindings must not survive.
+                            integrationController.stopAndroidRadios()
+                            if (intent == null) store.loadRuntimeConfig() else readConfigFromIntent(intent)
+                        },
+                        startRadios = { config ->
+                            ensureActive()
+                            integrationController.setUiActive(uiActive)
+                            integrationController.setEmergencyKeepRadiosOn(emergencyKeepRadiosOn)
+                            integrationController.setWanOnline(wan.online.value)
+                            integrationController.startAndroidRadios(applicationContext, config, serviceScope)
+                        },
+                        report = { ensureActive(); reportStartup(it) },
+                    )
                 }
-                integrationController.awareCoordinator?.let { aware ->
-                    serviceScope.launch {
-                        launch { aware.networkState.collect { sharedAwareNetworkState.value = it } }
-                        aware.diagnostics.collect { sharedAwareDiagnostics.value = it }
+                integrationController.awareCoordinator?.let { forwardRadioState(it) }
+            }
+        }
+        startupJob = started
+        startMaintenanceLoop(started)
+        return START_STICKY
+    }
+
+    private fun resetRadioForwarding() {
+        radioForwardJob?.cancel()
+        radioForwardJob = null
+        sharedAwareNetworkState.value = CommNetworkState()
+        sharedAwareDiagnostics.value = RnsAwareDiagnosticsSnapshot()
+    }
+
+    private fun forwardRadioState(aware: RnsAwareTransportCoordinator) {
+        radioForwardJob = serviceScope.launch {
+            launch {
+                var previous = ""
+                aware.networkState.collect { state ->
+                    sharedAwareNetworkState.value = state
+                    val wifi = state.links[CommTransportKind.WIFI_AWARE]?.statusLabel
+                    val ble = state.links[CommTransportKind.BLE_L2CAP]?.statusLabel
+                    val summary = "wan=${wan.online.value} wifi=$wifi ble=$ble"
+                    if (summary != previous) {
+                        Log.i(TAG, summary)
+                        previous = summary
                     }
                 }
             }
+            aware.diagnostics.collect { sharedAwareDiagnostics.value = it }
         }
-        startMaintenanceLoop(started)
-        return START_STICKY
     }
 
     private fun nextMaintenanceDelayMs(): Long {
@@ -247,13 +291,16 @@ class RnsRuntimeService : Service() {
     }
 
     override fun onDestroy() {
+        startupJob?.cancel()
+        resetRadioForwarding()
+        if (startup.value.failure == null) reportStartup(RnsStartup(RnsStage.IDLE))
         if (watchingNetwork) runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
+        activeIntegration = null
         wan.networkChanged(null, false)
         stopRuntime(clearPersistedConfig = false)
         runCatching { integrationController.close() }
         stateForwardJob?.cancel()
         activeCoordinator = null
-        activeIntegration = null
         pttBridge = null
         serviceScope.cancel()
         super.onDestroy()
@@ -293,6 +340,16 @@ class RnsRuntimeService : Service() {
     }
 
     companion object {
+        private const val TAG = "RnsRuntime"
+        private val sharedStartup = MutableStateFlow(RnsStartup(RnsStage.IDLE))
+        internal val startup = sharedStartup.asStateFlow()
+
+        private fun reportStartup(status: RnsStartup) {
+            sharedStartup.value = status
+            val summary = "init=${status.stage} failure=${status.failure ?: "none"}"
+            if (status.failure == null) Log.i(TAG, summary) else Log.w(TAG, summary)
+        }
+
         private const val CHANNEL_ID = "protocol_x_rns_runtime"
         private const val SERVICE_ID = 7821
         private const val MAINTENANCE_INTERVAL_MS = 15_000L
@@ -410,8 +467,8 @@ class RnsRuntimeService : Service() {
                 .putExtra(EXTRA_IFAC_SIZE, config.ifac?.ifacSizeBytes ?: 16)
                 .putExtra(EXTRA_IFAC_PRIVATE, config.ifac?.requirePrivateIfac ?: true)
                 .putStringArrayListExtra(EXTRA_REVOKED, ArrayList(config.revokedIdentityHashes))
-            context.startForegroundService(intent)
-        }.isSuccess
+            checkNotNull(context.startForegroundService(intent))
+        }.onFailure { reportStartup(RnsStartup(RnsStage.SERVICE, it.rnsFailureType())) }.isSuccess
 
         internal fun stop(context: Context) {
             context.startService(Intent(context, RnsRuntimeService::class.java).setAction(ACTION_STOP))

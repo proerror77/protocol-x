@@ -95,13 +95,18 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
     private val interfaceTag: String = DEFAULT_INTERFACE_TAG,
     private val driver: WifiAwareDriver<R, C>,
     callbackDriver: NetworkRegistrationDriver<R, C>,
-    private val ioExecutor: ExecutorService = Executors.newCachedThreadPool(),
-    private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(),
+    ioExecutor: ExecutorService? = null,
+    scheduler: ScheduledExecutorService? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val nanoClock: () -> Long = { System.nanoTime() },
     private val ifacGuard: RnsIfacFrameGuard? = null,
     private val outboundCodec: (CommOutboundMessage) -> ByteArray? = ::defaultEncodeOutbound,
 ) : CommTransportAdapter, RnsCustomInterfaceOutboundHandler, Closeable {
+
+    private val ownsIo = ioExecutor == null
+    private val ownsScheduler = scheduler == null
+    internal val ioExecutor = ioExecutor ?: Executors.newCachedThreadPool()
+    internal val scheduler = scheduler ?: Executors.newSingleThreadScheduledExecutor()
 
     override val kind: CommTransportKind = CommTransportKind.WIFI_AWARE
 
@@ -252,8 +257,8 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
                 maxFrameBytes = config.maxFrameBytes,
                 probeIntervalMs = config.effectiveProbeIntervalMs(powerSaving),
                 capacity = capacity,
-                ioExecutor = ioExecutor,
-                scheduler = scheduler,
+                ioExecutor = this@RnsWifiAwareAdapter.ioExecutor,
+                scheduler = this@RnsWifiAwareAdapter.scheduler,
                 clockMs = clockMs,
                 nanoClock = nanoClock,
                 onInboundFrame = ::handleInboundFrame,
@@ -654,18 +659,23 @@ internal class RnsWifiAwareAdapter<R : Any, C : Any>(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        maintenanceFuture?.cancel(false)
-        maintenanceFuture = null
-        callbackRegistry.unregisterAll(permanent = true)
-        sessions.values.toList().forEach { it.close() }
-        sessions.clear()
-        pendingListeners.values.toList().forEach { runCatching { it.close() } }
-        pendingListeners.clear()
-        socketRegistry.closeAll(permanent = true)
-        detachBridgeIfNeeded()
-        runCatching { driver.close() }
-        capacity.clear()
-        publishState()
+        try {
+            maintenanceFuture?.cancel(false)
+            maintenanceFuture = null
+            callbackRegistry.unregisterAll(permanent = true)
+            sessions.values.toList().forEach { it.close() }
+            sessions.clear()
+            pendingListeners.values.toList().forEach { runCatching { it.close() } }
+            pendingListeners.clear()
+            socketRegistry.closeAll(permanent = true)
+            detachBridgeIfNeeded()
+            capacity.clear()
+            publishState()
+        } finally {
+            runCatching { driver.close() }
+            if (ownsScheduler) scheduler.shutdownNow()
+            if (ownsIo) ioExecutor.shutdownNow()
+        }
     }
 
     companion object {

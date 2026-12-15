@@ -62,6 +62,7 @@ internal data class CommNetworkState(
     val liveVoicePeerCount: Int = 0,
     val lastDeliveryMs: Long = 0L,
     val lastDeliveryKind: CommTransportKind? = null,
+    val rnsStartupLabel: String = "未启动",
 ) {
     val activeTransports: Set<CommTransportKind>
         get() = links.filterValues { it.reachability == CommReachability.CONNECTED }.keys

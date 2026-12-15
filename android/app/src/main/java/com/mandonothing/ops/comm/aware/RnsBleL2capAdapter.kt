@@ -71,8 +71,8 @@ internal class RnsBleL2capAdapter(
     private val config: RnsLinkConfig = RnsLinkConfig(),
     private val interfaceTag: String = DEFAULT_INTERFACE_TAG,
     private val driver: BleL2capDriver,
-    private val ioExecutor: ExecutorService = Executors.newCachedThreadPool(),
-    private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(),
+    ioExecutor: ExecutorService? = null,
+    scheduler: ScheduledExecutorService? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val nanoClock: () -> Long = { System.nanoTime() },
     private val ifacGuard: RnsIfacFrameGuard? = null,
@@ -97,6 +97,11 @@ internal class RnsBleL2capAdapter(
             localDeviceToken = localDeviceToken,
         ),
     )
+
+    private val ownsIo = ioExecutor == null
+    private val ownsScheduler = scheduler == null
+    internal val ioExecutor = ioExecutor ?: Executors.newCachedThreadPool()
+    internal val scheduler = scheduler ?: Executors.newSingleThreadScheduledExecutor()
 
     override val kind: CommTransportKind = CommTransportKind.BLE_L2CAP
 
@@ -523,10 +528,15 @@ internal class RnsBleL2capAdapter(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        teardownRadio()
-        socketRegistry.closeAll(permanent = true)
-        runCatching { driver.close() }
-        publishState()
+        try {
+            teardownRadio()
+            socketRegistry.closeAll(permanent = true)
+            publishState()
+        } finally {
+            runCatching { driver.close() }
+            if (ownsScheduler) scheduler.shutdownNow()
+            if (ownsIo) ioExecutor.shutdownNow()
+        }
     }
 
     companion object {
@@ -548,9 +558,11 @@ internal class AndroidBleL2capDriver(
     serviceUuid: UUID,
     private val localDeviceToken: Int,
     private val burstScanDurationMs: Long = 15_000L,
-    private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(),
+    scheduler: ScheduledExecutorService? = null,
 ) : BleL2capDriver {
 
+    private val ownsScheduler = scheduler == null
+    private val scheduler = scheduler ?: Executors.newSingleThreadScheduledExecutor()
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
     private val service = ParcelUuid(serviceUuid)
     private val io = Executors.newCachedThreadPool()
@@ -727,6 +739,6 @@ internal class AndroidBleL2capDriver(
     override fun close() {
         stop()
         io.shutdownNow()
-        scheduler.shutdownNow()
+        if (ownsScheduler) scheduler.shutdownNow()
     }
 }
