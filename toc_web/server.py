@@ -13,17 +13,19 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.opensky import OpenSky
 from .command import REVIEW, MACHINERY
+from .clearwater import CLEARWATER, EVENT as CLEARWATER_EVENT, register_clearwater
 from . import routes, decisions
 from app.route_planner import RouteInput, plan_route
 from app.travel_actions import HongKongPoint, NoRedirect
 
 ROOT = Path(__file__).resolve().parents[1]
-EVENT = 'hk-exercise'
+EVENT = CLEARWATER_EVENT if CLEARWATER else 'hk-exercise'
 DRILL = os.environ.get('TOC_HANDOFF_DRILL') == '1'
 GOVERNED = os.getenv('TOC_LAYER_PIPELINE')=='1'
 if GOVERNED and not MACHINERY:
     raise RuntimeError('Layer pipeline requires the Machinery release')
-GATEWAY = 'http://127.0.0.1:' + ('18495' if GOVERNED else '18494' if MACHINERY else '18493' if REVIEW else '18490' if DRILL else '18480')
+GATEWAY = (os.environ.get('TOC_CLEARWATER_GATEWAY', 'http://127.0.0.1:18497') if CLEARWATER
+           else 'http://127.0.0.1:' + ('18495' if GOVERNED else '18494' if MACHINERY else '18493' if REVIEW else '18490' if DRILL else '18480'))
 FIELDS = {
     'TransferLeg': 'title eventId driverId vehicleId passengers originSiteId destinationSiteId dispatchState pickupAt',
     'Site': 'name latitude longitude kind',
@@ -35,6 +37,9 @@ FIELDS = {
     'InformationRequirement': 'question owner status deadline',
     'TransferDecision': 'name state approvedAt outcome',
 }
+
+if CLEARWATER:
+    FIELDS['TransferLeg'] += ' serviceClass teeTimeAt corridorPriority closedRoadPermitNo corridorHoldState stagingBayId'
 
 
 if DRILL:
@@ -74,7 +79,8 @@ if GOVERNED:
 
 def query(kind, **filters):
     fields = FIELDS[kind].split()
-    args = dict(type=kind, limit=50, select=fields, **filters)
+    row_limit = 120 if CLEARWATER and kind in ('TransferLeg', 'EventMembership') else 50
+    args = dict(type=kind, limit=row_limit, select=fields, **filters)
     if kind == 'RouteImpact':
         args.update(orderBy=[dict(property='plannedAt',direction='desc')])
     if kind == 'TakObservation':
@@ -202,6 +208,9 @@ def create_app():
         register_radio(app, ROOT)
         register(app, query, read, GATEWAY)
 
+    if CLEARWATER:
+        register_clearwater(app, read, GATEWAY)
+
     if MACHINERY:
         from .machinery import register
         register(app,query,read,GATEWAY)
@@ -248,7 +257,8 @@ def create_app():
     @app.get('/api/map-config')
     def map_config():
         # Browser-restricted Embed key only. Never expose the server-side Google Routes key.
-        return dict(googleBrowserKey=os.getenv('TOC_GOOGLE_EMBED_KEY') or None, cotExercise=MACHINERY, governed=GOVERNED)
+        return dict(googleBrowserKey=os.getenv('TOC_GOOGLE_EMBED_KEY') or None, cotExercise=MACHINERY,
+                    governed=GOVERNED, clearwater=CLEARWATER)
 
     if MACHINERY:
         from . import cot_drill
@@ -308,4 +318,4 @@ if __name__ == '__main__':
     import uvicorn
     if not os.environ.get('EIGOS_DEV_TOKEN') or not os.environ.get('TOC_EXERCISE_RELEASE'):
         raise SystemExit('Set isolated Foundry token and pinned release')
-    uvicorn.run(create_app(), host='127.0.0.1', port=8458 if REVIEW else 8457 if DRILL else 8456, access_log=False)
+    uvicorn.run(create_app(), host='127.0.0.1', port=8459 if CLEARWATER else 8458 if REVIEW else 8457 if DRILL else 8456, access_log=False)

@@ -13,11 +13,13 @@
 <link rel="stylesheet" href="/ui/maps.css">
 <link rel="stylesheet" href="/ui/layers.css">
 <link rel="stylesheet" href="/ui/governance.css">
+<link rel="stylesheet" href="/ui/clearwater.css">
 </head>
 <body>
 <header>
   <h1><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="18" cy="18" r="13"/><path d="M18 0v9M18 27v9M0 18h9M27 18h9"/><path d="M11 24l7-16 7 16-7-4z" fill="currentColor"/></svg>TOC</h1>
-  <strong>香港接驳</strong><span class="flag">隔离演练</span>
+  <strong id="eventTitle">香港接驳</strong><span class="flag">隔离演练</span>
+  <button id="clearwaterBadge" hidden>清水湾沙盘</button>
   <button id="team" hidden>人员通信</button>
   <button id="routeStatus" hidden>路线审阅</button>
   <button id="layerBadge" hidden aria-label="管理地图叠加图层" aria-expanded="false">地图图层</button>
@@ -59,6 +61,7 @@
   </div>
   <nav aria-label="指挥视图">
     <button data-tab="task"><svg viewBox="0 0 24 24"><path d="M8 4H4v17h16V4h-4M8 2h8v5H8zM8 13l3 3 5-6"/></svg>任务</button>
+    <button id="clearwaterTab" data-tab="clearwater" hidden><svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 9.2-8 10-4.5-.8-8-5-8-10V6l8-4zm-3 10l2 2 4-4"/></svg>政警</button>
     <button id="scenarioTab" data-tab="scenario" hidden><svg viewBox="0 0 24 24"><path d="M12 21v-5L5 9V3m-3 3 3-3 3 3m4 10 7-7V3m-3 3 3-3 3 3"/></svg>研判</button>
     <button id="processTab" data-tab="process" hidden><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="5" rx="1"/><rect x="14" y="16" width="7" height="5" rx="1"/><path d="M6 8v7q0 3 3 3h5M10 5h5q3 0 3 3v8"/></svg>流程</button>
     <button data-tab="routes"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="3"/><circle cx="19" cy="19" r="3"/><path d="M8 5h9a3.5 3.5 0 010 7H7a3.5 3.5 0 000 7h9"/></svg>路线</button>

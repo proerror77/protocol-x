@@ -1,0 +1,21 @@
+#clearwaterBadge{font-size:12px;color:var(--sea);background:#102b3a;border-color:#447c8e}
+#clearwaterBadge.alert{color:#ffd29d;background:#41261c;border-color:#b86b43}
+.cw-wave-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}
+#content .cw-wave-grid button{margin:0;text-align:left;padding:7px 9px;font-size:12px;display:grid;gap:2px}
+.cw-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}
+.cw-kpi{background:#102536;border:1px solid var(--edge);border-radius:7px;padding:8px 10px}
+.cw-kpi small{display:block;font-size:11px;color:var(--mute)}
+.cw-kpi b{display:block;font-size:18px;color:var(--sea);margin-top:2px}
+.cw-kpi.bad{border-color:#b86b43;background:#2b1b1c}
+.cw-kpi.bad b{color:#ffb38a}
+.cw-tag{display:inline-block;padding:2px 6px;border-radius:4px;font-size:11px;background:#19384d;color:var(--sea);margin-right:5px}
+.cw-tag.warn{background:#45311f;color:var(--gold)}
+.cw-tag.bad{background:#4c1f24;color:#ff9e9e}
+.cw-form{display:grid;gap:8px;margin-top:8px}
+#content .cw-form label{display:grid;gap:4px;padding:0;align-items:stretch;font-size:12px;color:var(--mute)}
+.cw-form select,.cw-form input{border:1px solid var(--edge);background:#071724;color:var(--ink);border-radius:6px;padding:6px 8px;font:inherit;width:100%}
+.cw-ticket{background:#0e2232;border:1px solid var(--edge);border-radius:8px;padding:10px;margin:8px 0}
+.cw-ticket-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+#content .cw-ticket-actions button{margin:0;padding:5px 9px;font-size:12px}
+.cw-risk-row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 0;border-bottom:1px dashed #243b4d;font-size:12px}
+.cw-risk-row:last-child{border-bottom:0}

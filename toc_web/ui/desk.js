@@ -7,6 +7,14 @@ import {scenarioPanel,restoreComparison,expireComparison} from './scenario.js';
 import {openTerrain,streetMap,streetCredit,streetReference,streetReferenceCredit,radarTemplate} from '/maps/terrain.js';
 import {processPanel} from './process.js';
 import {locations,timeline,routeChange} from './state.js';
+import {
+  renderClearwaterPanel,
+  formatBadgeStatus,
+  CONTROL_MODE_COLORS,
+  HOLD_STATE_LABELS,
+  SERVICE_CLASS_LABELS,
+  CLEARWATER_CORRIDOR_COORDS,
+} from './clearwater.js';
 
 const $ = id=>document.getElementById(id);
 const time = (value, date=false) => new Date(value).toLocaleString('zh-CN',{
@@ -215,13 +223,39 @@ function paintLayers(items,radar) {
   }
 }
 const status={assigned:'待接单',acknowledged:'已接单',declined:'已拒绝',completed:'已完成',cancelled:'已取消'};
-const names={scenario:'决策研判',process:'流程监控',evaluation:'AIP 评测',task:'接驳任务',routes:'路线规划',layers:'地图图层',tak:'现场协作',review:'决策复盘'};
+const names={clearwater:'清水湾政警沙盘',scenario:'决策研判',process:'流程监控',evaluation:'AIP 评测',task:'接驳任务',routes:'路线规划',layers:'地图图层',tak:'现场协作',review:'决策复盘'};
 const sourceLabels={exercise:'CoT 隔离演练',disabled:'未启用',unconfigured:'未配置',unavailable:'连接中断',configured:'已配置'};
-let mapConfig={}, chosenPerson=null, mapTouched=false;
-fetch('/api/map-config').then(r=>r.json()).then(config=>{
+let mapConfig={}, chosenPerson=null, mapTouched=false, clearwaterState=null, clearwaterBusy=false;
+async function refreshClearwater() {
+  if(!mapConfig.clearwater) return;
+  try {
+    const r=await fetch('/api/clearwater/summary',{cache:'no-store',signal:AbortSignal.timeout(6500)});
+    if(r.ok) clearwaterState=await r.json();
+  } catch {}
+}
+async function mutateClearwater(path,payload) {
+  if(clearwaterBusy) return;
+  clearwaterBusy=true;render();
+  try {
+    const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Toc-Drill':'synthetic'},
+      body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
+    const data=await r.json();
+    if(!r.ok) throw Error(typeof data.detail==='string'?data.detail:'政警沙盘操作未确认');
+    clearwaterState=data;
+    flash('清水湾政警沙盘已更新 · Wave '+data.currentWave);
+  } catch(e) {flash(e.message);}
+  finally {clearwaterBusy=false;await sync();drawLine();render();}
+}
+fetch('/api/map-config').then(r=>r.json()).then(async config=>{
   mapConfig=config;
-  if(['routes','tak'].includes(tab)) render();
-  if(snapshot)drawPins();
+  if(config.clearwater) {
+    if($('eventTitle')) $('eventTitle').textContent='富途女子冠军赛 · 清水湾';
+    map.setView([22.298,114.282],13);
+    await refreshClearwater();
+    tab='clearwater';
+  }
+  if(['routes','tak','clearwater'].includes(tab)) render();
+  if(snapshot){drawLine();drawPins();}
 }).catch(()=>{});
 let custom=false;
 let snapshot=null, tak={state:'disabled',entities:[]}, selected, tab='task', past=null;
@@ -274,6 +308,11 @@ function fit() {
 }
 function drawLine() {
   geometry.clearLayers();
+  if (mapConfig.clearwater && !past && layers.route && opacity.route>0) {
+    const cwColor = CONTROL_MODE_COLORS[clearwaterState?.pressure?.controlMode] || '#59ffe3';
+    L.polyline(CLEARWATER_CORRIDOR_COORDS,{weight:7,opacity:opacity.route*0.85,color:'#09202e',interactive:false}).addTo(geometry);
+    L.polyline(CLEARWATER_CORRIDOR_COORDS,{weight:4,opacity:opacity.route,color:cwColor,dashArray:clearwaterState?.pressure?.controlMode==='open'?null:'8 6',interactive:false}).addTo(geometry);
+  }
   const line=layers.route && opacity.route>0 && !past && route?.line;
   const original=line && routeChange(baseline,route) && baseline.line;
   if (original) L.polyline(original,{weight:8,opacity:opacity.route,color:'#ed6928',interactive:false}).addTo(geometry);
@@ -718,6 +757,17 @@ function render() {
     document.body.classList.toggle('reviewing',blocked);
     window.dispatchEvent(new Event('commandvisibility'));
   }
+  $('clearwaterTab').hidden=!mapConfig.clearwater||!!past;
+  const cwBadge=$('clearwaterBadge');
+  if(cwBadge) {
+    cwBadge.hidden=!mapConfig.clearwater||!!past;
+    if(mapConfig.clearwater) {
+      cwBadge.textContent=formatBadgeStatus(clearwaterState);
+      const alertCount=(clearwaterState?.pressure?.spillbackVehicles||0)+(clearwaterState?.pressure?.teeTimeBreachCount||0);
+      cwBadge.classList.toggle('alert',alertCount>0);
+      cwBadge.onclick=()=>open('clearwater');
+    }
+  }
   $('scenarioTab').hidden=!t?.decisionDesk||!!past;
   $('processTab').hidden=!t?.candidates||!!past;
   $('evalTab').hidden=!t?.proposals||!!past;
@@ -742,6 +792,14 @@ function render() {
     return;
   }
   if (!snapshot) {body.append(text('p','等待 Foundry 授权数据…'));return;}
+  if (tab==='clearwater' && mapConfig.clearwater) {
+    renderClearwaterPanel(body,clearwaterState,{
+      text,button,pair,group,time,busy:clearwaterBusy,
+      onAction:mutateClearwater,
+      onSelectTask:id=>{selectTask(id);open('task');},
+    });
+    return;
+  }
   if (tab==='tak') {
     const active=visibleTak();
     if(mapConfig.cotExercise) {
@@ -870,6 +928,15 @@ function render() {
   body.append(text('small',t.id+'  /  v'+t.revision),text('h3',t.title),pair('任务状态',status[t.dispatchState]||t.dispatchState,'ok'),
     pair('计划接驳',t.pickupAt?time(t.pickupAt,true):'未定'),pair('司机呼号',driver?.callsign),pair('车辆',vehicle?.callsign),
     pair('现场位置',t.driverId && visibleTak().some(p=>p.personId===t.driverId)?'有观测':'待核实'));
+  if(t.serviceClass) {
+    body.append(
+      pair('车流编组',SERVICE_CLASS_LABELS[t.serviceClass]||t.serviceClass),
+      pair('走廊管控态',HOLD_STATE_LABELS[t.corridorHoldState]||t.corridorHoldState||'正常驶入',
+        t.corridorHoldState==='escorted_release'?'ok':t.corridorHoldState==='holding_outer'?'warn':''),
+      ...(t.closedRoadPermitNo?[pair('禁区通行证',t.closedRoadPermitNo)]:[]),
+      ...(t.teeTimeAt?[pair('官方 Tee-Time',time(t.teeTimeAt,true))]:[]),
+    );
+  }
   if(t.decisionDesk) body.append(button(t.decisions.some(d=>d.state==='ready_for_review')?'现场已反馈 · 去复核':'比较接驳方案',()=>open('scenario'),'process-link'));
   if(t.candidates) body.append(button(t.pendingDriverId?'交接待确认 · 查看流程':'查看流程与等待时间',()=>open('process'),'process-link'));
   if(t.proposals) body.append(pair('地图路线',selectedPlan()?label[selectedPlan().state]:'规划预览'));
@@ -891,6 +958,7 @@ async function sync() {
   };
   try {
     const data=await get('/api/situation');
+    if(mapConfig.clearwater) await refreshClearwater();
     const feed=data.layers?{state:'exercise',layerStatus:data.layers.tak.layerStatus,entities:[]}:
       await get('/api/tak').catch(()=>({state:'unavailable',entities:[]}));
     const changed=JSON.stringify([data.tasks,data.sites,data.members,data.vehicles,data.observations,feed]) !==
