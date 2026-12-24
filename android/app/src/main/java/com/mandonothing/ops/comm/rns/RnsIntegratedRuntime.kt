@@ -2,6 +2,7 @@ package com.mandonothing.ops.comm.rns
 
 import android.content.Context
 import android.os.Build
+import com.mandonothing.ops.NearbyConfig
 import com.mandonothing.ops.NearbyGroup
 import com.mandonothing.ops.NearbySettings
 import com.mandonothing.ops.comm.aware.AndroidBleL2capDriver
@@ -176,6 +177,11 @@ internal class RnsAwareIntegrationController(
     var awareCoordinator: RnsAwareTransportCoordinator? = null
         private set
 
+    @Volatile
+    var radioConfig: NearbyConfig? = null
+        private set
+    private var closed = false
+
     private val activeLinkConfig: RnsLinkConfig = RnsLinkConfig.mobilePowerSaving()
 
     @Volatile
@@ -208,18 +214,20 @@ internal class RnsAwareIntegrationController(
         }
     }
 
+    @Synchronized
     fun startAndroidRadios(
         context: Context,
         config: RnsRuntimeConfig,
         scope: CoroutineScope,
-    ) {
-        if (Build.VERSION.SDK_INT < 29) return
+    ): String? {
+        if (closed) return "服务已停止"
+        if (Build.VERSION.SDK_INT < 29) return "需要 Android 10 或更新版本"
         val nearbyCfg = NearbySettings(context).read(
             account = config.accountKey,
             event = config.eventId,
             channel = config.channelId,
             title = config.channelName,
-        ) ?: return
+        ) ?: return "缺少有效频道凭据"
 
         coordinator.currentLease()?.let { lease ->
             bridgeConnector.rotateIfacConfig(leaseToAwareIfacConfig(lease))
@@ -233,7 +241,6 @@ internal class RnsAwareIntegrationController(
             bridgeConnector.rotateIfacConfig(derived)
         }
 
-        if (awareCoordinator != null) return
         val group = NearbyGroup(nearbyCfg.secret, config.eventId)
         val tokenBytes = MessageDigest.getInstance("SHA-256")
             .digest("${config.accountKey}|${config.actorId}|${config.channelId}".toByteArray(Charsets.UTF_8))
@@ -262,13 +269,30 @@ internal class RnsAwareIntegrationController(
         )
         val coord = RnsAwareTransportCoordinator(wifiAdapter, bleAdapter, scope = scope)
         bridgeConnector.bindCoordinator(coord)
-        awareCoordinator = coord
-        coord.setStandby(isRadiosInStandby)
-        coord.setPowerSaving(!uiActive)
-        coord.start()
+        try {
+            coord.setStandby(isRadiosInStandby)
+            coord.setPowerSaving(!uiActive)
+            coord.start()
+            radioConfig = nearbyCfg
+            awareCoordinator = coord
+            return null
+        } catch (error: Throwable) {
+            awareCoordinator = null
+            runCatching { coord.close() }
+            throw error
+        }
+    }
+
+    @Synchronized
+    fun stopAndroidRadios() {
+        radioConfig = null
+        val previous = awareCoordinator
+        awareCoordinator = null
+        previous?.close()
     }
 
     /** Updates WAN reachability so local radios enter standby while WAN is healthy. */
+    @Synchronized
     fun setWanOnline(online: Boolean) {
         if (wanOnline == online) return
         wanOnline = online
@@ -278,6 +302,7 @@ internal class RnsAwareIntegrationController(
     }
 
     /** Overrides WAN standby so field staff can pre-warm Wi-Fi Aware & BLE before entering dead zones. */
+    @Synchronized
     fun setEmergencyKeepRadiosOn(enabled: Boolean) {
         if (emergencyKeepRadiosOn == enabled) return
         emergencyKeepRadiosOn = enabled
@@ -285,6 +310,7 @@ internal class RnsAwareIntegrationController(
     }
 
     /** Updates foreground/background state to slow down radio probes & BLE scanning in background. */
+    @Synchronized
     fun setUiActive(active: Boolean) {
         if (uiActive == active) return
         uiActive = active
@@ -297,13 +323,15 @@ internal class RnsAwareIntegrationController(
         topologyDiagnostics.ingestCoreTelemetry(telemetry)
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         eventForwardJob?.cancel()
         eventForwardJob = null
         coordinator.onIfacRotated = null
         coordinator.onPeerRevoked = null
-        runCatching { awareCoordinator?.close() }
-        awareCoordinator = null
+        runCatching { stopAndroidRadios() }
         runCatching { bridgeConnector.close() }
     }
 

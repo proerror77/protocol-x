@@ -14,6 +14,16 @@ import uniffi.protocolx_rns.RnsInboundEvent
 import uniffi.protocolx_rns.RnsNode
 import uniffi.protocolx_rns.bindActorDeviceToRns
 
+// Persisted leases contain both field device SHA-256 digests and 16-byte RNS addresses.
+// Keep both in the coordinator, but Rust's parse_hash16 only accepts the latter.
+internal fun nativeRevocationHash(value: String): String? {
+    val hash = value.trim()
+    require((hash.length == 32 || hash.length == 64) &&
+        hash.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    ) { "Malformed revocation hash" }
+    return hash.takeIf { it.length == 32 }
+}
+
 /**
  * [RnsCoreEngine] implementation backed by Rust `protocolx_rns` via Mozilla UniFFI bindings.
  * All native access is gated behind [RnsNativeLoader.ensureLoaded] so JVM unit tests run safely
@@ -60,7 +70,7 @@ internal class UniFFIRnsCoreEngine : RnsCoreEngine {
             lxmfDisplayName = config.lxmfDisplayName ?: config.actorId.ifBlank { config.channelName },
             propagationNodeHex = config.propagationNodeHashHex,
             ifac = ifacConfig,
-            revokedIdentityHashes = config.revokedIdentityHashes,
+            revokedIdentityHashes = config.revokedIdentityHashes.mapNotNull(::nativeRevocationHash),
         )
         val created = RnsNode(nodeConfig)
         created.setListener(
@@ -159,7 +169,8 @@ internal class UniFFIRnsCoreEngine : RnsCoreEngine {
     }
 
     override fun revokePeer(identityOrDestHashHex: String, reason: String?) {
-        node?.revokePeer(identityOrDestHashHex, reason)
+        val hash = nativeRevocationHash(identityOrDestHashHex) ?: return
+        node?.revokePeer(hash, reason)
     }
 
     override fun revokedPeers(): List<String> = node?.revokedPeers().orEmpty()
